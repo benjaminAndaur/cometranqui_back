@@ -21,6 +21,7 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesis.model.ExpiredIteratorException;
 import software.amazon.awssdk.services.kinesis.model.GetRecordsResponse;
+import software.amazon.awssdk.services.kinesis.model.InvalidArgumentException;
 import software.amazon.awssdk.services.kinesis.model.ProvisionedThroughputExceededException;
 import software.amazon.awssdk.services.kinesis.model.Record;
 import software.amazon.awssdk.services.kinesis.model.ResourceNotFoundException;
@@ -127,7 +128,10 @@ public class ConsumidorKinesis implements SmartLifecycle {
                 }
                 dormir(1000);
             } catch (ResourceNotFoundException e) {
+                // El stream se eliminó (apagar.sh --streaming): al recrearse se vuelven a descubrir sus shards
                 log.warn("El stream {} no existe; reintento en 30 s", propiedades.stream());
+                lectores.clear();
+                ultimaLista = Instant.EPOCH;
                 dormir(30_000);
             } catch (ProvisionedThroughputExceededException e) {
                 dormir(2000);
@@ -192,9 +196,16 @@ public class ConsumidorKinesis implements SmartLifecycle {
 
     private String iterador(Lector l) {
         if (l.ultimaSecuencia != null) {
-            return kinesis.getShardIterator(b -> b.streamName(propiedades.stream()).shardId(l.shardId)
-                    .shardIteratorType(ShardIteratorType.AFTER_SEQUENCE_NUMBER)
-                    .startingSequenceNumber(l.ultimaSecuencia)).shardIterator();
+            try {
+                return kinesis.getShardIterator(b -> b.streamName(propiedades.stream()).shardId(l.shardId)
+                        .shardIteratorType(ShardIteratorType.AFTER_SEQUENCE_NUMBER)
+                        .startingSequenceNumber(l.ultimaSecuencia)).shardIterator();
+            } catch (InvalidArgumentException e) {
+                // El checkpoint es de un stream anterior con el mismo nombre (se recreó): se empieza de cero
+                log.warn("Checkpoint inválido para {} ({}); se lee desde TRIM_HORIZON", l.shardId, e.getMessage());
+                jdbc.update("DELETE FROM kinesis_checkpoint WHERE stream = ? AND shard_id = ?", propiedades.stream(), l.shardId);
+                l.ultimaSecuencia = null;
+            }
         }
         return kinesis.getShardIterator(b -> b.streamName(propiedades.stream()).shardId(l.shardId)
                 .shardIteratorType(ShardIteratorType.TRIM_HORIZON)).shardIterator();

@@ -17,7 +17,6 @@ fi
 
 log "Leyendo configuración de SSM"
 DB_URL="$(aws ssm get-parameter --name /cometranqui/db/url --query Parameter.Value --output text)"
-KAFKA_BOOTSTRAP="$(aws ssm get-parameter --name /cometranqui/kafka/bootstrap --query Parameter.Value --output text)"
 ENV_FILE="$(mktemp)"
 umask 077
 cat > "$ENV_FILE" <<EOF
@@ -28,9 +27,8 @@ PORT=8080
 DB_URL=$DB_URL
 DB_USER=$DB_USER
 DB_PASS=$(param /cometranqui/db/pass)
-KAFKA_BOOTSTRAP=$KAFKA_BOOTSTRAP
-KAFKA_USER=$KAFKA_USER
-KAFKA_PASS=$(param /cometranqui/kafka/pass)
+# Mensajería: SQS + Kinesis con las credenciales de LabInstanceProfile (sin claves en el archivo)
+KINESIS_STREAM=$KINESIS_STREAM
 SCRAPER_LAMBDA_NAME=$LAMBDA_NAME
 AWS_REGION=$AWS_REGION
 EOF
@@ -73,7 +71,7 @@ log "Esperando health check"
 for i in $(seq 1 30); do
   if ssh_a "$BACKEND_IP" 'curl -sf localhost:8080/api/public/health' >/dev/null 2>&1; then
     echo "  Backend arriba"
-    ssh_a "$BACKEND_IP" 'sudo journalctl -u cometranqui-api --since "-3 min" --no-pager | grep -E "Successfully applied|partitions assigned|Started Cometranqui" | tail -8'
+    ssh_a "$BACKEND_IP" 'sudo journalctl -u cometranqui-api --since "-3 min" --no-pager | grep -E "Successfully applied|Consumidor SQS|Started Cometranqui" | tail -8'
     exit 0
   fi
   sleep 5

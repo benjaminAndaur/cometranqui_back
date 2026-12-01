@@ -4,7 +4,8 @@
 # Restricciones del AWS Academy Learner Lab:
 #   - No se pueden crear roles IAM: todo usa LabRole / LabInstanceProfile.
 #   - Las credenciales son temporales (~/.aws/credentials). Si un comando falla con ExpiredToken, renuévalas.
-#   - Las claves (Kafka, BD) se guardan en SSM Parameter Store como SecureString, nunca en el repo.
+#   - Las claves (BD) se guardan en SSM Parameter Store como SecureString, nunca en el repo.
+#   - SQS, Kinesis y Firehose se usan con LabRole: no hay usuarios ni contraseñas propias.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1          # Git Bash en Windows: no convertir rutas tipo /cometranqui/... a C:/...
 export AWS_PAGER=""
@@ -23,30 +24,30 @@ SSH_KEY="${SSH_KEY:-$REPO_DIR/../.ssh/cometranqui-key.pem}"
 # Instancias existentes de la EP1 (por tag Name)
 BACKEND_NAME="cometranqui-backend"
 FRONTEND_NAME="cometranqui-frontend"
-KAFKA_NAME="cometranqui-kafka"
 DB_ID="cometranqui-db"
 LAMBDA_NAME="cometranqui-scraper"
+KINESIS_STREAM="ct-actividad"
+FIREHOSE_NAME="ct-actividad-s3"
 
-KAFKA_USER="cometranqui"
 DB_USER="cometranqui"
 DB_NAME="cometranqui"
 
 # Ruta para file:// del AWS CLI (en Git Bash de Windows el CLI no entiende /tmp/...)
 ruta_cli() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 
-# Nombre de topic de un destino del catálogo app.mensajeria (application.yml), para no duplicarlo en scripts.
-#   catalogo_topic ofertas-scrapeadas  ->  ofertas.scrapeadas
-catalogo_topic() {
-  awk -v destino="      $1:" '
-    $0 == destino { dentro = 1; next }
+# Nombre de una cola del catálogo app.mensajeria.colas (application.yml), para no duplicarlo en scripts.
+#   catalogo_cola ofertas  ->  ct-ofertas-ingesta
+catalogo_cola() {
+  awk -v clave="      $1:" '
+    $0 == clave { dentro = 1; next }
     dentro && /^      [a-z]/ { exit }
-    dentro && $1 == "topic:" { print $2; exit }
+    dentro && $1 == "nombre:" { n = $2; sub(/^\$\{[A-Z_]+:/, "", n); sub(/\}$/, "", n); print n; exit }
   ' "$REPO_DIR/src/main/resources/application.yml"
 }
 
 log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 
-# IP pública de quien ejecuta el script (para abrir SSH y Kafka UI solo a esa IP)
+# IP pública de quien ejecuta el script (para abrir SSH solo a esa IP)
 mi_ip() { curl -s https://checkip.amazonaws.com | tr -d '[:space:]'; }
 
 instancia_por_nombre() {
