@@ -4,8 +4,7 @@ import java.time.Instant;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -13,16 +12,16 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import cl.duoc.cometranqui.eventos.EventoSistema;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.core.exception.SdkException;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.InvocationType;
 import software.amazon.awssdk.services.lambda.model.InvokeResponse;
 
 /**
  * Ejecución on-demand del scraper (rol ADMIN, ya exigido por SecurityConfig para /api/admin/**).
- * Invoca la Lambda en modo asíncrono (Event): responde 202 de inmediato y las ofertas llegan luego por Kafka.
+ * Invoca la Lambda en modo asíncrono (Event): responde 202 de inmediato y las ofertas llegan luego por SQS.
  * En EC2 usa las credenciales de LabInstanceProfile/LabRole.
  */
 @RestController
@@ -31,10 +30,13 @@ public class ScraperAdminController {
 
     private final LambdaClient lambda;
     private final String funcion;
+    private final ApplicationEventPublisher eventos;
 
-    public ScraperAdminController(LambdaClient lambda, @Value("${app.scraper.lambda-name}") String funcion) {
+    public ScraperAdminController(LambdaClient lambda, @Value("${app.scraper.lambda-name}") String funcion,
+                                  ApplicationEventPublisher eventos) {
         this.lambda = lambda;
         this.funcion = funcion;
+        this.eventos = eventos;
     }
 
     @PostMapping("/run")
@@ -47,6 +49,7 @@ public class ScraperAdminController {
             InvokeResponse r = lambda.invoke(b -> b.functionName(funcion)
                     .invocationType(InvocationType.EVENT)
                     .payload(SdkBytes.fromUtf8String(evento)));
+            eventos.publishEvent(new EventoSistema("SCRAPER_RUN", auth.getName(), Map.of("funcion", funcion)));
             return ResponseEntity.status(HttpStatus.ACCEPTED).body(Map.of(
                     "estado", "invocado",
                     "funcion", funcion,
@@ -60,11 +63,4 @@ public class ScraperAdminController {
         }
     }
 
-    @Configuration
-    static class LambdaConfig {
-        @Bean(destroyMethod = "close")
-        LambdaClient lambdaClient(@Value("${app.scraper.region}") String region) {
-            return LambdaClient.builder().region(Region.of(region)).build();
-        }
-    }
 }

@@ -14,7 +14,6 @@ import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.RecursoEnConflicto;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.RecursoNoEncontrado;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.SolicitudInvalida;
 import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudRegla;
-import cl.duoc.cometranqui.mensajeria.config.CatalogoMensajeria;
 import cl.duoc.cometranqui.mensajeria.enrutamiento.MotorReglas;
 import cl.duoc.cometranqui.mensajeria.enrutamiento.ReglaDistribucion;
 import cl.duoc.cometranqui.mensajeria.enrutamiento.ReglaDistribucionRepository;
@@ -22,8 +21,8 @@ import cl.duoc.cometranqui.ofertas.Restriccion;
 
 /**
  * Operaciones sobre reglas de distribución. Además del formato (DTO), valida contra el estado del sistema:
- * nombre único, origen atendido por una ruta del catálogo, destino existente dentro de una familia y al menos una
- * condición (una regla sin condiciones reenviaría todas las alertas a un destino).
+ * nombre único, origen atendido por una ruta del catálogo, canal con formato notificaciones.<nombre> y al menos una
+ * condición (una regla sin condiciones reenviaría todas las alertas a un canal).
  */
 @Service
 public class ReglaDistribucionService {
@@ -31,19 +30,14 @@ public class ReglaDistribucionService {
     private static final Logger log = LoggerFactory.getLogger(ReglaDistribucionService.class);
 
     public record ReglaVista(Long id, String nombre, String destinoOrigen, String restriccion,
-                             String restriccionEtiqueta, Integer descuentoMinimo, String tienda, String topicDestino,
+                             String restriccionEtiqueta, Integer descuentoMinimo, String tienda, String canalDestino,
                              boolean activa, int prioridad, String actualizadaEn) {
     }
 
     private final ReglaDistribucionRepository repository;
-    private final CatalogoMensajeria catalogo;
-    private final AdministracionMensajeriaService destinos;
 
-    public ReglaDistribucionService(ReglaDistribucionRepository repository, CatalogoMensajeria catalogo,
-                                    AdministracionMensajeriaService destinos) {
+    public ReglaDistribucionService(ReglaDistribucionRepository repository) {
         this.repository = repository;
-        this.catalogo = catalogo;
-        this.destinos = destinos;
     }
 
     @Transactional(readOnly = true)
@@ -59,7 +53,7 @@ public class ReglaDistribucionService {
         ReglaDistribucion r = new ReglaDistribucion(s.nombre());
         aplicar(r, s);
         ReglaDistribucion guardada = repository.save(r);
-        log.info("Regla creada: {} -> {}", guardada.getNombre(), guardada.getTopicDestino());
+        log.info("Regla creada: {} -> {}", guardada.getNombre(), guardada.getCanalDestino());
         return vista(guardada);
     }
 
@@ -71,7 +65,7 @@ public class ReglaDistribucionService {
         }
         r.setNombre(s.nombre());
         aplicar(r, s);
-        log.info("Regla modificada: {} -> {}", r.getNombre(), r.getTopicDestino());
+        log.info("Regla modificada: {} -> {}", r.getNombre(), r.getCanalDestino());
         return vista(r);
     }
 
@@ -106,18 +100,11 @@ public class ReglaDistribucionService {
         if (sinCondiciones) {
             errores.add(new ErrorCampo("restriccion", "Indica al menos una condición: restricción, descuento mínimo o tienda"));
         }
-        if (destinos.familiaDe(s.topicDestino()) == null) {
-            errores.add(new ErrorCampo("topicDestino", "Debe ser un destino de una familia permitida: "
-                    + String.join(", ", catalogo.prefijosDeFamilias())));
-        }
         if (!errores.isEmpty()) {
             throw new SolicitudInvalida(errores);
         }
-        if (!destinos.existeDestino(s.topicDestino())) {
-            throw new RecursoNoEncontrado("El destino " + s.topicDestino() + " no existe; créalo primero en «Destinos»");
-        }
         r.configurar(s.destinoOrigen(), restriccion, s.descuentoMinimo(),
-                s.tienda() == null || s.tienda().isBlank() ? null : s.tienda(), s.topicDestino(),
+                s.tienda() == null || s.tienda().isBlank() ? null : s.tienda(), s.canalDestino(),
                 s.activa() == null || s.activa(), s.prioridad() == null ? 100 : s.prioridad());
     }
 
@@ -128,7 +115,7 @@ public class ReglaDistribucionService {
     static ReglaVista vista(ReglaDistribucion r) {
         return new ReglaVista(r.getId(), r.getNombre(), r.getDestinoOrigen(), r.getRestriccion(),
                 r.getRestriccion() == null ? null : Restriccion.valueOf(r.getRestriccion()).etiqueta(),
-                r.getDescuentoMinimo(), r.getTienda(), r.getTopicDestino(), r.isActiva(), r.getPrioridad(),
+                r.getDescuentoMinimo(), r.getTienda(), r.getCanalDestino(), r.isActiva(), r.getPrioridad(),
                 r.getActualizadaEn() == null ? null : r.getActualizadaEn().toString());
     }
 }

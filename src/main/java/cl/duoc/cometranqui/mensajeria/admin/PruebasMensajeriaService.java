@@ -21,20 +21,22 @@ import cl.duoc.cometranqui.notificaciones.EntregaNotificacionRepository.Entrega;
 import cl.duoc.cometranqui.ofertas.Restriccion;
 
 /**
- * Mensajes de prueba para demostrar la distribución: publica una alerta real en el destino {@code alertas-precio}
- * (recorre el mismo camino que una baja de precio detectada) y devuelve la evaluación de cada regla. Luego la
- * interfaz consulta {@link #seguimiento} para ver qué consumidor la recibió.
+ * Mensajes de prueba para demostrar la distribución: publica una alerta real en la cola {@code ct-alertas} (el mismo
+ * camino que una baja de precio detectada) y devuelve la evaluación de cada regla. Luego la interfaz consulta
+ * {@link #seguimiento} para ver si el enrutador la procesó.
  */
 @Service
 public class PruebasMensajeriaService {
 
-    public record ResultadoPrueba(String eventoId, String topicOrigen, List<Evaluacion> evaluaciones,
-                                  List<String> destinosEsperados) {
+    public record ResultadoPrueba(String eventoId, String colaOrigen, List<Evaluacion> evaluaciones,
+                                  List<String> canalesEsperados) {
     }
 
-    public record Llegada(String regla, String topicDestino, boolean recibida, String consumidor, Integer destinatarios,
+    public record Llegada(String regla, String canal, boolean recibida, String consumidor, Integer destinatarios,
                           String recibidaEn) {
     }
+
+    private static final String CONSUMIDOR = "EnrutadorAlertas";
 
     private final PublicadorEventos publicador;
     private final MotorReglas motor;
@@ -63,17 +65,16 @@ public class PruebasMensajeriaService {
                 "https://cometranqui.vercel.app/#ofertas", Instant.now());
         List<Evaluacion> evaluaciones = motor.evaluar(alerta);
         publicador.publicar(alerta);
-        return new ResultadoPrueba(eventoId, catalogo.topic("alertas-precio"), evaluaciones,
-                evaluaciones.stream().filter(Evaluacion::coincide).map(Evaluacion::topicDestino).toList());
+        return new ResultadoPrueba(eventoId, catalogo.nombre(CatalogoMensajeria.ALERTAS), evaluaciones,
+                evaluaciones.stream().filter(Evaluacion::coincide).map(Evaluacion::canalDestino).toList());
     }
 
-    /** Para cada regla que coincidió: si el consumidor de notificaciones ya recibió el evento y cuándo. */
+    /** Para cada regla que coincidió: si el enrutador ya procesó el evento y cuándo. */
     public List<Llegada> seguimiento(String eventoId, List<String> reglas) {
-        String consumidor = catalogo.grupo("notificar-usuarios");
         return reglas.stream().map(regla -> {
             Optional<Entrega> e = entregas.buscar(eventoId + "|" + regla);
-            return e.map(x -> new Llegada(regla, x.topic(), true, consumidor, x.destinatarios(), x.recibidaEn().toString()))
-                    .orElseGet(() -> new Llegada(regla, null, false, consumidor, null, null));
+            return e.map(x -> new Llegada(regla, x.canal(), true, CONSUMIDOR, x.destinatarios(), x.recibidaEn().toString()))
+                    .orElseGet(() -> new Llegada(regla, null, false, CONSUMIDOR, null, null));
         }).toList();
     }
 }

@@ -10,7 +10,7 @@ public interface ReglaDistribucionRepository extends JpaRepository<ReglaDistribu
 
     List<ReglaDistribucion> findAllByOrderByPrioridadAscNombreAsc();
 
-    List<ReglaDistribucion> findByTopicDestinoAndActivaTrue(String topicDestino);
+    List<ReglaDistribucion> findByCanalDestinoAndActivaTrue(String canalDestino);
 
     boolean existsByNombre(String nombre);
 

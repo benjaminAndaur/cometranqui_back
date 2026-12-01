@@ -44,4 +44,11 @@ public final class ErroresAdmin {
             super(mensaje);
         }
     }
+
+    /** 502: AWS (SQS o Kinesis) rechazó o no respondió la operación. */
+    public static class ServicioAwsNoDisponible extends RuntimeException {
+        public ServicioAwsNoDisponible(String mensaje, Throwable causa) {
+            super(mensaje, causa);
+        }
+    }
 }

@@ -1,9 +1,9 @@
 package cl.duoc.cometranqui.mensajeria.admin;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -17,82 +17,160 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import cl.duoc.cometranqui.mensajeria.admin.AdministracionMensajeriaService.CatalogoVista;
-import cl.duoc.cometranqui.mensajeria.admin.AdministracionMensajeriaService.DestinoVista;
-import cl.duoc.cometranqui.mensajeria.admin.AdministracionMensajeriaService.GrupoVista;
+import cl.duoc.cometranqui.mensajeria.admin.AdministracionAwsService.ColaVista;
+import cl.duoc.cometranqui.mensajeria.admin.AdministracionAwsService.StreamVista;
+import cl.duoc.cometranqui.mensajeria.admin.DlqService.MensajeDlq;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.SolicitudInvalida;
 import cl.duoc.cometranqui.mensajeria.admin.PruebasMensajeriaService.Llegada;
 import cl.duoc.cometranqui.mensajeria.admin.PruebasMensajeriaService.ResultadoPrueba;
 import cl.duoc.cometranqui.mensajeria.admin.ReglaDistribucionService.ReglaVista;
-import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudCambioDestino;
-import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudDestino;
+import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudCambioCola;
+import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudCambioStream;
+import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudCola;
 import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudEstadoRegla;
+import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudMensaje;
 import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudPrueba;
 import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudRegla;
-import cl.duoc.cometranqui.mensajeria.fallidos.MensajeFallido;
-import cl.duoc.cometranqui.mensajeria.fallidos.MensajesFallidosService;
+import cl.duoc.cometranqui.mensajeria.admin.Solicitudes.SolicitudStream;
+import cl.duoc.cometranqui.mensajeria.config.CatalogoMensajeria;
+import cl.duoc.cometranqui.mensajeria.sqs.MetricasConsumo;
 import jakarta.validation.Valid;
 
 /**
- * API de administración de la mensajería ({@code /api/admin/**} exige rol ADMIN, grupo {@code admin} de Cognito).
+ * API del panel de ingeniería ({@code /api/admin/**} exige rol ADMIN, grupo {@code admin} de Cognito).
  * No contiene lógica: traduce HTTP a llamadas de los servicios que encapsulan cada recurso.
  *
  * <pre>
- *  Recurso             Operaciones                                  Servicio
- *  destinos (topics)   listar, crear, modificar, eliminar          AdministracionMensajeriaService
- *  reglas              listar, crear, reemplazar, activar, borrar  ReglaDistribucionService
- *  grupos              listar con lag                               AdministracionMensajeriaService
- *  fallidos            listar, reprocesar, descartar                MensajesFallidosService
- *  pruebas             enviar mensaje de prueba y seguirlo          PruebasMensajeriaService
+ *  Recurso        Operaciones                                         Servicio
+ *  colas (SQS)    listar, crear (+DLQ), modificar, purgar, eliminar  AdministracionAwsService
+ *  DLQ            ver mensajes, reprocesar, descartar, redrive        DlqService
+ *  streams        listar, crear, shards/retención, eliminar          AdministracionAwsService
+ *  reglas         listar, crear, reemplazar, activar, borrar         ReglaDistribucionService
+ *  pruebas        enviar alerta de prueba y seguirla                  PruebasMensajeriaService
  * </pre>
  */
 @RestController
 @RequestMapping("/api/admin/mensajeria")
 public class MensajeriaAdminController {
 
-    public record FallidoVista(Long id, String topicOrigen, Integer particion, Long offset, String grupo, String clave,
-                               String contenido, String excepcion, String mensajeError, String traza, String estado,
-                               String recibidoEn) {
-    }
-
-    private final AdministracionMensajeriaService destinos;
+    private final AdministracionAwsService aws;
+    private final DlqService dlq;
     private final ReglaDistribucionService reglas;
-    private final MensajesFallidosService fallidos;
     private final PruebasMensajeriaService pruebas;
+    private final CatalogoMensajeria catalogo;
+    private final MetricasConsumo metricas;
 
-    public MensajeriaAdminController(AdministracionMensajeriaService destinos, ReglaDistribucionService reglas,
-                                     MensajesFallidosService fallidos, PruebasMensajeriaService pruebas) {
-        this.destinos = destinos;
+    public MensajeriaAdminController(AdministracionAwsService aws, DlqService dlq, ReglaDistribucionService reglas,
+                                     PruebasMensajeriaService pruebas, CatalogoMensajeria catalogo,
+                                     MetricasConsumo metricas) {
+        this.aws = aws;
+        this.dlq = dlq;
         this.reglas = reglas;
-        this.fallidos = fallidos;
         this.pruebas = pruebas;
+        this.catalogo = catalogo;
+        this.metricas = metricas;
     }
 
-    // ── Catálogo y destinos ───────────────────────────────────────────────────
+    // ── Catálogo ──────────────────────────────────────────────────────────────
 
     @GetMapping("/catalogo")
-    CatalogoVista catalogo() {
-        return destinos.catalogo();
+    Map<String, Object> catalogo() {
+        Map<String, Object> r = new LinkedHashMap<>();
+        Map<String, Object> colas = new LinkedHashMap<>();
+        catalogo.colas().forEach((clave, c) -> colas.put(clave, Map.of(
+                "nombre", c.nombre(),
+                "dlq", c.nombre() + CatalogoMensajeria.SUFIJO_DLQ,
+                "descripcion", c.descripcion() == null ? "" : c.descripcion())));
+        r.put("colas", colas);
+        r.put("maxRecepciones", catalogo.maxRecepciones());
+        r.put("consumidoresActivos", catalogo.consumidoresActivos());
+        r.put("consumo", metricas.vistas());
+        return r;
     }
 
-    @GetMapping("/destinos")
-    List<DestinoVista> listarDestinos() {
-        return destinos.listarDestinos();
+    // ── Colas SQS ─────────────────────────────────────────────────────────────
+
+    @GetMapping("/colas")
+    List<ColaVista> listarColas() {
+        return aws.listarColas();
     }
 
-    @PostMapping("/destinos")
-    ResponseEntity<DestinoVista> crearDestino(@Valid @RequestBody SolicitudDestino solicitud) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(destinos.crearDestino(solicitud));
+    @PostMapping("/colas")
+    ResponseEntity<ColaVista> crearCola(@Valid @RequestBody SolicitudCola solicitud) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(aws.crearCola(solicitud));
     }
 
-    @PatchMapping("/destinos/{nombre}")
-    DestinoVista modificarDestino(@PathVariable String nombre, @Valid @RequestBody SolicitudCambioDestino solicitud) {
-        return destinos.modificarDestino(nombre, solicitud);
+    @PatchMapping("/colas/{nombre}")
+    ColaVista modificarCola(@PathVariable String nombre, @Valid @RequestBody SolicitudCambioCola solicitud) {
+        return aws.modificarCola(nombre, solicitud);
     }
 
-    @DeleteMapping("/destinos/{nombre}")
-    ResponseEntity<Void> eliminarDestino(@PathVariable String nombre) {
-        destinos.eliminarDestino(nombre);
+    @DeleteMapping("/colas/{nombre}")
+    ResponseEntity<Void> eliminarCola(@PathVariable String nombre) {
+        aws.eliminarCola(nombre);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/colas/{nombre}/purgar")
+    ResponseEntity<Void> purgar(@PathVariable String nombre) {
+        aws.purgarCola(nombre);
+        return ResponseEntity.accepted().build();
+    }
+
+    @PostMapping("/colas/{nombre}/mensajes")
+    ResponseEntity<Map<String, String>> enviarMensaje(@PathVariable String nombre,
+                                                      @Valid @RequestBody SolicitudMensaje solicitud) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(Map.of("messageId", aws.enviarMensaje(nombre, solicitud.cuerpo())));
+    }
+
+    // ── DLQ ───────────────────────────────────────────────────────────────────
+
+    @GetMapping("/colas/{nombre}/mensajes")
+    List<MensajeDlq> mensajesDlq(@PathVariable String nombre, @RequestParam(defaultValue = "20") int max) {
+        if (max < 1 || max > 50) {
+            throw new SolicitudInvalida("max", "Entre 1 y 50");
+        }
+        return dlq.listar(nombre, max);
+    }
+
+    @PostMapping("/colas/{nombre}/mensajes/{id}/reprocesar")
+    ResponseEntity<Void> reprocesar(@PathVariable String nombre, @PathVariable String id) {
+        dlq.reprocesar(nombre, id);
+        return ResponseEntity.accepted().build();
+    }
+
+    @DeleteMapping("/colas/{nombre}/mensajes/{id}")
+    ResponseEntity<Void> descartar(@PathVariable String nombre, @PathVariable String id) {
+        dlq.descartar(nombre, id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/colas/{nombre}/redrive")
+    ResponseEntity<Map<String, String>> redrive(@PathVariable String nombre) {
+        return ResponseEntity.accepted().body(Map.of("tarea", dlq.redriveTodo(nombre)));
+    }
+
+    // ── Streams Kinesis ───────────────────────────────────────────────────────
+
+    @GetMapping("/streams")
+    List<StreamVista> listarStreams() {
+        return aws.listarStreams();
+    }
+
+    @PostMapping("/streams")
+    ResponseEntity<StreamVista> crearStream(@Valid @RequestBody SolicitudStream solicitud) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(aws.crearStream(solicitud));
+    }
+
+    @PatchMapping("/streams/{nombre}")
+    StreamVista modificarStream(@PathVariable String nombre, @Valid @RequestBody SolicitudCambioStream solicitud) {
+        return aws.modificarStream(nombre, solicitud);
+    }
+
+    @DeleteMapping("/streams/{nombre}")
+    ResponseEntity<Void> eliminarStream(@PathVariable String nombre) {
+        aws.eliminarStream(nombre);
         return ResponseEntity.noContent().build();
     }
 
@@ -124,47 +202,6 @@ public class MensajeriaAdminController {
         return ResponseEntity.noContent().build();
     }
 
-    // ── Consumer groups ───────────────────────────────────────────────────────
-
-    @GetMapping("/grupos")
-    List<GrupoVista> listarGrupos() {
-        return destinos.listarGrupos();
-    }
-
-    // ── Mensajes fallidos ─────────────────────────────────────────────────────
-
-    @GetMapping("/fallidos")
-    Map<String, Object> listarFallidos(@RequestParam(required = false) String estado,
-                                       @RequestParam(defaultValue = "0") int page,
-                                       @RequestParam(defaultValue = "20") int size) {
-        MensajeFallido.Estado filtro = null;
-        if (estado != null && !estado.isBlank()) {
-            try {
-                filtro = MensajeFallido.Estado.valueOf(estado.toUpperCase());
-            } catch (IllegalArgumentException e) {
-                throw new SolicitudInvalida("estado", "Valores permitidos: PENDIENTE, REPROCESADO, DESCARTADO");
-            }
-        }
-        if (page < 0 || size < 1 || size > 100) {
-            throw new SolicitudInvalida("size", "page >= 0 y size entre 1 y 100");
-        }
-        Page<MensajeFallido> p = fallidos.listar(filtro, page, size);
-        return Map.of(
-                "contenido", p.getContent().stream().map(MensajeriaAdminController::vista).toList(),
-                "totalElementos", p.getTotalElements(),
-                "pendientes", fallidos.pendientes());
-    }
-
-    @PostMapping("/fallidos/{id}/reprocesar")
-    ResponseEntity<FallidoVista> reprocesar(@PathVariable Long id) {
-        return ResponseEntity.status(HttpStatus.ACCEPTED).body(vista(fallidos.reprocesar(id)));
-    }
-
-    @DeleteMapping("/fallidos/{id}")
-    FallidoVista descartar(@PathVariable Long id) {
-        return vista(fallidos.descartar(id));
-    }
-
     // ── Pruebas ───────────────────────────────────────────────────────────────
 
     @PostMapping("/pruebas")
@@ -175,11 +212,5 @@ public class MensajeriaAdminController {
     @GetMapping("/pruebas/{eventoId}")
     List<Llegada> seguirPrueba(@PathVariable String eventoId, @RequestParam List<String> reglas) {
         return pruebas.seguimiento(eventoId, reglas);
-    }
-
-    private static FallidoVista vista(MensajeFallido m) {
-        return new FallidoVista(m.getId(), m.getTopicOrigen(), m.getParticionOrigen(), m.getOffsetOrigen(),
-                m.getGrupoOrigen(), m.getClave(), m.getContenido(), m.getExcepcion(), m.getMensajeError(), m.getTraza(),
-                m.getEstado().name(), m.getRecibidoEn().toString());
     }
 }

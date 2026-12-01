@@ -2,54 +2,56 @@ package cl.duoc.cometranqui.mensajeria.consumidores;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.Map;
 
-import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.kafka.support.Acknowledgment;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import cl.duoc.cometranqui.eventos.AlertaPrecio;
+import cl.duoc.cometranqui.eventos.EventoSistema;
 import cl.duoc.cometranqui.eventos.NotificacionEvento;
 import cl.duoc.cometranqui.mensajeria.MensajeInvalidoException;
+import cl.duoc.cometranqui.mensajeria.config.CatalogoMensajeria;
 import cl.duoc.cometranqui.mensajeria.enrutamiento.MotorReglas;
 import cl.duoc.cometranqui.mensajeria.enrutamiento.MotorReglas.Evaluacion;
+import cl.duoc.cometranqui.mensajeria.sqs.MetricasConsumo;
+import cl.duoc.cometranqui.mensajeria.sqs.PollerSqs;
+import cl.duoc.cometranqui.notificaciones.NotificacionService;
+import software.amazon.awssdk.services.sqs.SqsClient;
 
 /**
- * Ruta {@code enrutar-alertas}: se activa cuando {@code OfertaService} detecta una baja de precio. Aplica las reglas de
- * distribución y reenvía la alerta, como {@link NotificacionEvento}, a cada destino cuya regla coincide.
+ * Cola {@code ct-alertas}: bajas de precio detectadas al guardar una oferta. Aplica las reglas de distribución y, por
+ * cada regla que coincide, notifica a los usuarios suscritos al canal de la regla.
  *
- * <ul>
- *   <li>Sin coincidencias: se registra «sin ruta» y se confirma (no es un error).</li>
- *   <li>Si una publicación falla: excepción → reintentos → DLT. Un reintento puede reenviar a destinos que ya lo
- *       recibieron; el consumidor de notificaciones es idempotente por {@code eventoId}.</li>
- * </ul>
+ * <p>Si falla la base, el mensaje no se borra y SQS lo reentrega; las notificaciones son idempotentes por
+ * {@code (usuario, eventoId|regla)}, así que un reintento no duplica avisos.
  */
 @Component
-class EnrutadorAlertas {
+class EnrutadorAlertas extends PollerSqs {
 
     private static final Logger log = LoggerFactory.getLogger(EnrutadorAlertas.class);
 
     private final MotorReglas motor;
-    private final KafkaTemplate<String, Object> kafka;
+    private final NotificacionService notificaciones;
+    private final ObjectMapper mapper;
+    private final ApplicationEventPublisher eventos;
 
-    EnrutadorAlertas(MotorReglas motor, KafkaTemplate<String, Object> kafka) {
+    EnrutadorAlertas(MotorReglas motor, NotificacionService notificaciones, ObjectMapper mapper, SqsClient sqs,
+                     CatalogoMensajeria catalogo, MetricasConsumo metricas, ApplicationEventPublisher eventos) {
+        super(CatalogoMensajeria.ALERTAS, 1, sqs, catalogo, metricas, eventos);
         this.motor = motor;
-        this.kafka = kafka;
+        this.notificaciones = notificaciones;
+        this.mapper = mapper;
+        this.eventos = eventos;
     }
 
-    @KafkaListener(id = "enrutar-alertas", idIsGroup = false,
-            topics = "#{@catalogo.topicDeRuta('enrutar-alertas')}",
-            groupId = "#{@catalogo.grupo('enrutar-alertas')}",
-            concurrency = "#{@catalogo.concurrencia('enrutar-alertas')}",
-            properties = "spring.json.value.default.type=cl.duoc.cometranqui.eventos.AlertaPrecio")
-    void onAlerta(ConsumerRecord<String, AlertaPrecio> registro, Acknowledgment ack) {
-        AlertaPrecio alerta = registro.value();
+    @Override
+    protected void procesar(String cuerpo) throws Exception {
+        AlertaPrecio alerta = mapper.readValue(cuerpo, AlertaPrecio.class);
         if (alerta == null || alerta.eventoId() == null || alerta.restricciones() == null) {
             throw new MensajeInvalidoException("Alerta sin eventoId o sin restricciones");
         }
@@ -58,23 +60,18 @@ class EnrutadorAlertas {
             log.info("Alerta {} sin ruta: ninguna regla activa coincide", alerta.eventoId());
         }
         boolean prueba = alerta.eventoId().startsWith("prueba-");
+        int usuarios = 0;
         for (Evaluacion e : coincidencias) {
             NotificacionEvento evento = new NotificacionEvento(alerta.eventoId() + "|" + e.regla(), e.regla(),
                     e.restriccion(), alerta, prueba, Instant.now());
-            enviar(e.topicDestino(), alerta.clave(), evento);
-            log.info("Alerta {} -> {} (regla {})", alerta.eventoId(), e.topicDestino(), e.regla());
+            usuarios += notificaciones.registrar(evento, e.canalDestino());
         }
-        ack.acknowledge();
-    }
-
-    private void enviar(String topic, String clave, Object valor) {
-        try {
-            kafka.send(topic, clave, valor).get(10, TimeUnit.SECONDS);
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrumpido enrutando a " + topic, ex);
-        } catch (ExecutionException | TimeoutException ex) {
-            throw new IllegalStateException("No se pudo enrutar a " + topic, ex);
-        }
+        eventos.publishEvent(EventoSistema.de("ALERTA_PRECIO", Map.of(
+                "producto", alerta.nombre(),
+                "supermercado", alerta.supermercado(),
+                "baja", alerta.bajaPorcentaje(),
+                "reglas", coincidencias.size(),
+                "usuariosNotificados", usuarios,
+                "prueba", prueba)));
     }
 }
