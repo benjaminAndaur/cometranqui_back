@@ -14,7 +14,7 @@
 source "$(dirname "$0")/comun.sh"
 
 FRONTEND_DIR="${FRONTEND_DIR:-$REPO_DIR/../ComeTranqui-Frontend}"
-API_GATEWAY="https://d8ae57sdjk.execute-api.us-east-1.amazonaws.com"
+API_GATEWAY="$(cfg api/url)"
 opcion() { [[ " ${ARGS[*]} " == *" $1 "* ]]; }
 ARGS=("$@")
 

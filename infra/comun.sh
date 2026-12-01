@@ -32,6 +32,12 @@ FIREHOSE_NAME="ct-actividad-s3"
 DB_USER="cometranqui"
 DB_NAME="cometranqui"
 
+# Configuración compartida entre scripts (SSM, tipo String). Así ningún ID de Cognito ni de API Gateway queda
+# escrito a mano: cada cuenta nueva los genera con 04-cognito.sh y 05-apigateway.sh y los demás scripts los leen.
+#   cfg cognito/client-id   ->  lee /cometranqui/cognito/client-id (vacío si no existe)
+cfg() { aws ssm get-parameter --name "/cometranqui/$1" --query Parameter.Value --output text 2>/dev/null || true; }
+cfg_set() { aws ssm put-parameter --name "/cometranqui/$1" --type String --value "$2" --overwrite >/dev/null; }
+
 # Ruta para file:// del AWS CLI (en Git Bash de Windows el CLI no entiende /tmp/...)
 ruta_cli() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 

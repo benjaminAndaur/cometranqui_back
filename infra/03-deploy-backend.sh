@@ -7,7 +7,10 @@ source "$(dirname "$0")/comun.sh"
 
 BACKEND_ID="$(instancia_por_nombre "$BACKEND_NAME")"
 BACKEND_IP="$(ip_publica "$BACKEND_ID")"
-FRONTEND_IP="$(ip_publica "$(instancia_por_nombre "$FRONTEND_NAME")")"
+FRONTEND_IP="$(cfg frontend/ip)"
+COGNITO_POOL_ID="$(cfg cognito/pool-id)"
+COGNITO_CLIENT_ID="$(cfg cognito/client-id)"
+[[ -n "$COGNITO_POOL_ID" && -n "$COGNITO_CLIENT_ID" ]] || { echo "Falta Cognito: ejecuta antes 04-cognito.sh"; exit 1; }
 JAR="$REPO_DIR/target/cometranqui-api-1.0.0.jar"
 
 if [[ "${1:-}" != "--sin-compilar" ]]; then
@@ -15,14 +18,20 @@ if [[ "${1:-}" != "--sin-compilar" ]]; then
   (cd "$REPO_DIR" && mvn_build -q -B package -DskipTests)
 fi
 
+log "Esperando a que la EC2 termine de instalar Java (user-data)"
+for i in $(seq 1 40); do
+  ssh_a "$BACKEND_IP" 'test -f /var/lib/cometranqui-listo && java -version' >/dev/null 2>&1 && { echo "  EC2 lista"; break; }
+  sleep 10
+done
+
 log "Leyendo configuración de SSM"
 DB_URL="$(aws ssm get-parameter --name /cometranqui/db/url --query Parameter.Value --output text)"
 ENV_FILE="$(mktemp)"
 umask 077
 cat > "$ENV_FILE" <<EOF
-COGNITO_ISSUER_URI=https://cognito-idp.$AWS_REGION.amazonaws.com/us-east-1_QHxXWVmGx
-COGNITO_CLIENT_ID=6f7sgt9cri682felac9ddc706c
-FRONTEND_ORIGIN=https://$FRONTEND_IP,https://cometranqui.vercel.app
+COGNITO_ISSUER_URI=https://cognito-idp.$AWS_REGION.amazonaws.com/$COGNITO_POOL_ID
+COGNITO_CLIENT_ID=$COGNITO_CLIENT_ID
+FRONTEND_ORIGIN=https://$FRONTEND_IP,https://cometranqui.vercel.app,http://localhost:3000
 PORT=8080
 DB_URL=$DB_URL
 DB_USER=$DB_USER
@@ -65,6 +74,7 @@ ssh_a "$BACKEND_IP" 'set -e
   sudo install -m 644 /tmp/cometranqui-api.service /etc/systemd/system/cometranqui-api.service
   rm -f /tmp/api.env /tmp/cometranqui-api.jar /tmp/cometranqui-api.service
   sudo systemctl daemon-reload
+  sudo systemctl enable cometranqui-api
   sudo systemctl restart cometranqui-api'
 
 log "Esperando health check"
