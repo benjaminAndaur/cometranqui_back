@@ -1,3 +1,5 @@
+> **Histórico (EP3, con Kafka).** La versión vigente usa SQS + Kinesis: ver [`DEMO-EFT.md`](DEMO-EFT.md). El código de esta demo está en el tag `v2-kafka`.
+
 # Demo EP3 — Mensajería asíncrona: destinos, reglas, fallidos y administración
 
 Guion de la presentación de la Evaluación Parcial N° 3 (DSY1107). Cada criterio de la rúbrica tiene **dónde está en el
