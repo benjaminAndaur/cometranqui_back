@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import cl.duoc.cometranqui.locales.LocalService;
+import cl.duoc.cometranqui.security.VersionApp;
 
 @RestController
 @RequestMapping("/api")
@@ -60,12 +61,13 @@ public class PortalController {
         response.put("subject", jwt.getToken().getSubject());
         response.put("email", jwt.getToken().getClaimAsString("email"));
         response.put("roles", authentication.getAuthorities().stream().map(Object::toString).toList());
+        response.put("version", VersionApp.desde(authentication.getAuthorities()));
         return response;
     }
 
     /**
      * Mismo formato que consume el frontend (id, nombre, comuna, restricciones, nivel, nivelNombre), ahora con
-     * los locales reales que llegan por Kafka. Primero los de mejor nivel.
+     * los locales reales que llegan desde el scraper. Primero los de mejor nivel.
      */
     @GetMapping("/user/locales")
     List<?> locales() {
