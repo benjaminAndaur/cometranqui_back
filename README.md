@@ -112,16 +112,38 @@ cd scraper-lambda && mvn -B test
 
 ## Despliegue en AWS (Learner Lab, us-east-1)
 
+Todo se crea con el AWS CLI y es idempotente: sirve igual en una cuenta nueva (por ejemplo, cuando se agota el
+presupuesto de un laboratorio). Los IDs que genera cada cuenta (Cognito, API Gateway, IP elásticas) se guardan en SSM
+(`/cometranqui/*`) y los demás scripts los leen: no hay IDs escritos a mano.
+
 ```bash
-bash infra/01-mensajeria-aws.sh      # SQS + DLQ, Kinesis ct-actividad, S3 + Firehose (idempotente)
-bash infra/03-deploy-backend.sh      # backend en EC2
-bash infra/deploy-lambda.sh          # Lambda + schedule diario
-bash infra/levantar.sh               # al iniciar el laboratorio: enciende todo y corre el scraper
-bash infra/apagar.sh [--streaming]   # al terminar: detiene la RDS; --streaming borra stream y Firehose (cobran por hora)
+# 1. Credenciales del laboratorio: Learner Lab → AWS Details → AWS CLI → pegar en ~/.aws/credentials (caducan en ~4 h)
+bash infra/00-base.sh --con-frontend   # llave SSH, grupos de seguridad, EC2 backend y frontend con IP elástica
+bash infra/02-rds.sh                   # PostgreSQL 16 (5-10 min)
+bash infra/04-cognito.sh               # user pool, dominio, cliente, grupos admin/user1/user2 (+ Google si hay credenciales)
+bash infra/05-apigateway.sh            # API Gateway: autorizador JWT, rutas y preflight de CORS
+bash infra/01-mensajeria-aws.sh        # SQS + DLQ, Kinesis ct-actividad, S3 y Firehose
+bash infra/03-deploy-backend.sh        # compila y despliega el backend (Flyway crea las tablas)
+bash infra/deploy-lambda.sh            # Lambda del scraper + horario diario (06:00 Santiago)
+bash infra/06-frontend.sh              # .env.local, EC2 del frontend y Vercel (producción)
+bash infra/verificar.sh                # 36 comprobaciones de punta a punta (roles, CORS, SQS, Kinesis, DLQ, Firehose)
 ```
 
-API Gateway: además de las rutas existentes, agregar `POST /public/actividad` (sin autorizador) → `/api/public/actividad`.
-La EC2 `cometranqui-kafka` de la etapa anterior ya no se usa y puede terminarse.
+Día a día: `bash infra/levantar.sh` al iniciar el laboratorio (enciende todo y ejecuta el scraper) y
+`bash infra/apagar.sh [--streaming]` al terminar (detiene la RDS; `--streaming` borra el stream y Firehose, que cobran por
+hora). Las EC2 conservan su IP elástica y los servicios arrancan solos al encenderlas.
+
+### Google como proveedor de identidad
+Cognito necesita un ID de cliente OAuth de Google (no se puede crear con el AWS CLI):
+1. Google Cloud → APIs y servicios → Credenciales → ID de cliente OAuth (aplicación web).
+2. En «URI de redireccionamiento autorizados» agregar `https://<dominio de Cognito>/oauth2/idpresponse`
+   (`04-cognito.sh` imprime la URL exacta).
+3. Guardar `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` en `~/.cometranqui-google.env` (fuera del repositorio) y volver a
+   ejecutar `bash infra/04-cognito.sh`.
+
+### Asignar versiones a las cuentas
+`bash infra/asignar-grupo.sh correo@gmail.com user2` (la persona debe haber iniciado sesión una vez y luego cerrar sesión
+y volver a entrar). `--listar` muestra usuarios y grupos.
 
 ## Variables de entorno
 

@@ -1,6 +1,6 @@
 # Come Tranqui — Informe de flujo por rol y guion de la defensa
 
-> **Nota del repositorio:** aquí solo se incluyen las capturas de demostración (20 a 46). Las capturas 01 a 15 (Cognito, API Gateway, EC2) viven en la carpeta local `docs/capturas` y no se publican porque muestran datos de la cuenta AWS.
+> **Nota del repositorio:** aquí solo se incluyen las capturas 20 a 46. Las capturas 01 a 15 (Cognito, API Gateway, EC2 de la cuenta anterior) viven en la carpeta local `docs/capturas` y no se publican porque muestran datos de la cuenta AWS.
 
 Entrega final (EP5 + EP6 + EFT, DSY1107). Este documento tiene dos partes:
 
@@ -11,18 +11,23 @@ Al final, la **Parte C** lista lo que falta.
 
 ---
 
-## ⚠️ Cómo se tomaron las capturas (léelo antes de grabar)
+## Cómo se tomaron las capturas (léelo antes de grabar)
 
-Las capturas de las secciones 20 a 46 las saqué con Playwright contra una **copia local de la web**, sin AWS. Para poder hacerlo tuve que simular dos cosas:
+Las capturas 20 a 46 son de la **aplicación desplegada de verdad**: la web en `https://cometranqui.vercel.app`, hablando con
+API Gateway, el backend en EC2, RDS, SQS, Kinesis y Firehose de la cuenta AWS nueva. Los datos que ves son reales: 109 ofertas
+de 7 tiendas y 123 locales cargados por la Lambda del scraper, 10.013 eventos que cruzaron Kinesis, las alertas de pico
+detectadas y entregadas por SQS, y un mensaje inválido que terminó de verdad en la DLQ.
 
-| Qué | Cómo se simuló | Consecuencia |
-|---|---|---|
-| El login con Google | Inyecté en el navegador un token de demostración con `cognito:groups` = `user1`, `user2` o `admin`. Google no permite automatizar el login y yo no uso tus credenciales. | La web decide qué mostrar leyendo ese token, igual que con un token real. **No** prueba que Cognito entregue el grupo correcto: eso lo verificas tú con una cuenta real. |
-| El backend y AWS | Una API de demostración (fuera del repositorio) que responde datos de ejemplo y aplica la misma regla de roles: `/admin/**` solo `admin`, notificaciones solo `user2` o `admin`. | Los números del dashboard (eventos, atrasos de shards, mensaje en DLQ, alertas) son **de ejemplo**. Los 403 de las capturas los da esa API, no el backend real. |
+Hay **una sola diferencia con lo que harás tú**: el inicio de sesión. Google exige credenciales que aún no están cargadas en
+Cognito, así que para las capturas usé usuarios temporales de Cognito (`capturas-user1@example.com`, etc.), cada uno en su
+grupo, y puse su token real en el navegador. El token es de verdad: lo emitió Cognito y lo validan API Gateway y el backend.
+Esos usuarios ya fueron eliminados. Por eso en la esquina superior aparece un correo `@example.com` y no el tuyo.
 
-**Para el video tienes que repetir las capturas 20 a 46 con la app desplegada y tus 3 cuentas reales de Google.** Las capturas 01 a 15 (Cognito, API Gateway, EC2, Vercel) son de la etapa anterior y sí son reales; sirven como apoyo y como referencia de lo que tienes que mostrar en vivo.
+**Qué falta para que el video use tu Google:** cargar el ID de cliente y el secreto de Google en Cognito (ver Parte C, punto 1).
+Después repites el recorrido con tus cuentas reales; las pantallas serán iguales.
 
-Qué sí está verificado de verdad: el backend compila y sus 11 tests pasan (con JDK 21), la Lambda pasa sus tests, y el frontend pasa `tsc`, `lint` y `build`. Lo que **no** se ha probado nunca es el recorrido completo contra AWS (SQS, Kinesis, Firehose y las rutas de API Gateway).
+Qué se verificó de verdad: `bash infra/verificar.sh` ejecuta **36 comprobaciones contra AWS** y todas pasan (roles, CORS,
+SQS, Kinesis, DLQ, alertas y Firehose → S3). Además se reinició el servidor para comprobar que los servicios arrancan solos.
 
 ---
 
@@ -30,11 +35,22 @@ Qué sí está verificado de verdad: el backend compila y sus 11 tests pasan (co
 
 ## Antes de empezar
 
-1. Cognito → *User pool* → **Grupos**: crea `user1`, `user2` y `admin` (si `admin` ya existe, déjalo).
-2. Asigna **una cuenta de Google distinta a cada grupo**. Usa tres perfiles de Chrome (o ventanas de incógnito) para no cerrar sesión entre roles.
-3. Si ya habías iniciado sesión antes de que te agregaran al grupo, **cierra sesión y vuelve a entrar**: los grupos viajan dentro del token y solo se actualizan al iniciar sesión de nuevo.
-4. API Gateway: agrega la ruta `POST /public/actividad` (sin autorizador) → integración `/api/public/actividad`.
-5. En la terminal: `bash infra/01-mensajeria-aws.sh`, luego `bash infra/03-deploy-backend.sh`, `bash infra/deploy-lambda.sh` y `bash infra/levantar.sh`. Despliega el frontend en Vercel.
+La infraestructura ya está creada y desplegada (ver `README.md`, sección «Despliegue en AWS»). Los grupos `user1`, `user2` y
+`admin` existen y la ruta `POST /public/actividad` también. Lo que depende de ti:
+
+1. **Cargar Google en Cognito** (Parte C, punto 1). Sin esto el botón «Iniciar Sesión con Google» vuelve al login con un error.
+2. **Iniciar sesión una vez con cada cuenta de Google** (tres perfiles de Chrome o ventanas de incógnito, para no cerrar sesión
+   entre roles). Cognito crea el usuario en el primer ingreso.
+3. **Asignar cada cuenta a su versión** desde tu terminal:
+   ```bash
+   bash infra/asignar-grupo.sh cuenta1@gmail.com user1
+   bash infra/asignar-grupo.sh cuenta2@gmail.com user2
+   bash infra/asignar-grupo.sh cuenta3@gmail.com admin
+   bash infra/asignar-grupo.sh --listar        # comprobar
+   ```
+4. **Cerrar sesión y volver a entrar** con cada cuenta: los grupos viajan dentro del token y solo se actualizan al iniciar
+   sesión de nuevo.
+5. Si el laboratorio estaba apagado: `bash infra/levantar.sh` (enciende todo y ejecuta el scraper).
 
 ## 0. Visitante sin sesión
 
@@ -158,7 +174,7 @@ Qué mirar (de arriba hacia abajo): los seis indicadores (eventos por minuto, us
 
 ![Dashboard con pico](capturas-eft/42-v3-dashboard-pico.png)
 
-> En estas capturas el atraso, el pico y la alerta son valores de ejemplo de la API de demostración. En vivo, lo que tienes que mostrar es que el atraso (`millisBehindLatest`) **sube y vuelve a cerca de 0**: eso prueba que el consumidor alcanza al productor. Si no volviera a bajar, el diagnóstico sería «falta capacidad de lectura» y la acción, subir shards.
+> La captura es real: tras +10.000 eventos, el minuto marcó más de 8.000 eventos y se disparó **PICO_TRAFICO** (la alerta llegó por la cola SQS). El atraso por shard subió a unos 4 segundos. En vivo, muestra que `millisBehindLatest` **sube y vuelve a cerca de 0** unos segundos después: eso prueba que el consumidor alcanza al productor. Si no volviera a bajar, el diagnóstico sería «falta capacidad de lectura» y la acción, subir shards.
 
 ### 3.2 Panel de ingeniería (`/ingenieria`)
 
@@ -324,22 +340,36 @@ La rúbrica del **encargo** también evalúa explícitamente: productores y cons
 
 ## C.2 Pendientes técnicos
 
-| Qué | Por qué importa |
+| Qué | Estado |
 |---|---|
-| **Primera prueba real en AWS** | Nada se ha ejecutado aún contra SQS, Kinesis ni Firehose. Lo más probable que falle: permisos de `LabRole` para Kinesis o Firehose, nombres de colas distintos, o la ruta nueva de API Gateway |
-| **Crear grupos `user1` y `user2` en Cognito** | Sin ellos todos los usuarios ven la versión 1 |
-| **Ruta `POST /public/actividad` en API Gateway** | Sin ella el dashboard no recibe la actividad del navegador |
-| **Pruebas de integración** | Se borraron los tests con Testcontainers de Kafka (los de antes eran 29). Quedan 11 pruebas unitarias. No hay prueba automática de punta a punta |
-| **Mockito no corre con Java 24** | Usa JDK 17 o 21 para `mvn test` (no afecta la ejecución de la app) |
-| **Informe ejecutivo de la EP5** (hasta 5 páginas, PDF) | La rúbrica lo exige. La base está en `cometranqui_back/docs/DECISION-SQS-KINESIS.md`; falta darle formato y completar la sección «Resultados verificables» con tus capturas reales |
-| **Terminar la EC2 `cometranqui-kafka`** | Ya no se usa; apagarla ahorra créditos del laboratorio (hazlo después de confirmar con el profesor) |
-| **Costos** | Kinesis cobra por hora de shard aunque no haya tráfico. Al terminar: `bash infra/apagar.sh --streaming` |
-| **Cuidado con el flujo del token** | El token vive en `sessionStorage`, así que cada pestaña nueva pide iniciar sesión otra vez |
+| **1. Google en Cognito** | 🔴 **Pendiente (depende de ti).** No se puede crear con el AWS CLI. Pasos abajo |
+| Primera prueba real en AWS | ✅ Hecha: `bash infra/verificar.sh` → 36 de 36 comprobaciones |
+| Grupos `user1`, `user2`, `admin` en Cognito | ✅ Creados por `infra/04-cognito.sh` |
+| Ruta `POST /public/actividad` y preflight de CORS | ✅ Creados por `infra/05-apigateway.sh` |
+| Backend, frontend (EC2 y Vercel), Lambda, SQS, Kinesis, Firehose | ✅ Desplegados; los servicios arrancan solos al encender |
+| **Informe ejecutivo de la EP5** (hasta 5 páginas, PDF) | 🟡 La base está en `cometranqui_back/docs/DECISION-SQS-KINESIS.md`; falta darle formato y completar los resultados con tus capturas |
+| Pruebas automáticas | 🟡 Quedan 11 pruebas unitarias (se borraron las de integración con Kafka). `infra/verificar.sh` cubre la prueba de punta a punta. Para `mvn test` usa JDK 17 o 21 |
+| **Costos** | 🟡 Todo sigue encendido y cobrando: Kinesis (2 shards ≈ US$0,72/día), RDS y las EC2. Al terminar: `bash infra/apagar.sh --todo --streaming` |
+| **Credenciales del laboratorio** | 🟡 Caducan a las ~4 horas. Cada sesión nueva exige pegar claves nuevas en `~/.aws/credentials`. Los recursos permanecen |
+| Cuenta anterior | ⚪ Sin acceso (presupuesto agotado): sus datos se perdieron; las ofertas y locales se regeneraron con el scraper |
+
+### Cómo cargar Google (punto 1)
+1. Consola de Google Cloud → APIs y servicios → Credenciales → tu ID de cliente OAuth de tipo «Aplicación web».
+2. En **URI de redireccionamiento autorizados** agrega exactamente:
+   `https://cometranqui-933786.auth.us-east-1.amazoncognito.com/oauth2/idpresponse`
+3. Crea el archivo `C:/Users/benja/.cometranqui-google.env` con dos líneas (fuera del repositorio):
+   ```
+   GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=xxxx
+   ```
+4. Ejecuta `bash infra/04-cognito.sh`. Crea el proveedor «Google» en Cognito y lo habilita en el cliente de la web.
 
 ## C.3 Orden sugerido para los próximos pasos
 
 1. Confirmar con el profesor la equivalencia (C.1).
-2. Crear grupos y ruta de API Gateway, y desplegar (`01-mensajeria-aws.sh`, `03-deploy-backend.sh`, `deploy-lambda.sh`, Vercel).
-3. Recorrer la Parte A con las 3 cuentas reales y reemplazar las capturas 20 a 46 por las reales.
-4. Dar formato al informe ejecutivo (PDF).
-5. Grabar el video siguiendo la Parte B.
+2. Cargar Google en Cognito (C.2, punto 1).
+3. Iniciar sesión con las 3 cuentas y asignarlas con `asignar-grupo.sh` (Parte A, «Antes de empezar»).
+4. Recorrer la Parte A con las cuentas reales y reemplazar las capturas por las tuyas (opcional: las actuales ya son reales).
+5. Dar formato al informe ejecutivo (PDF).
+6. Grabar el video siguiendo la Parte B.
+7. Al terminar: `bash infra/apagar.sh --todo --streaming`.
