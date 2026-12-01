@@ -25,7 +25,7 @@ public record AlertaPrecio(
         String urlProducto,
         Instant detectadaEn) {
 
-    /** Clave del mensaje: el mismo producto siempre cae en la misma partición. */
+    /** Identifica el producto (tienda:sku). */
     public String clave() {
         return supermercado + ":" + sku;
     }

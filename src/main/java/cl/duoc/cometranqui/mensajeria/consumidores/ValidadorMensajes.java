@@ -9,7 +9,7 @@ import cl.duoc.cometranqui.mensajeria.MensajeInvalidoException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 
-/** Bean Validation de los mensajes entrantes; un mensaje inválido es un error definitivo (va a la DLT). */
+/** Bean Validation de los mensajes entrantes; un mensaje inválido es un error definitivo (va a la DLQ). */
 @Component
 class ValidadorMensajes {
 

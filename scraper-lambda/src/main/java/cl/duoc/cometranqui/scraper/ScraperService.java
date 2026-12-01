@@ -14,7 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import cl.duoc.cometranqui.scraper.fuentes.FuenteOfertas;
-import cl.duoc.cometranqui.scraper.kafka.Publicador;
+import cl.duoc.cometranqui.scraper.publicacion.Publicador;
 import cl.duoc.cometranqui.scraper.locales.FuenteLocales;
 import cl.duoc.cometranqui.scraper.modelo.LocalDTO;
 import cl.duoc.cometranqui.scraper.modelo.OfertaDTO;

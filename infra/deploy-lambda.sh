@@ -2,7 +2,7 @@
 # Compila el scraper, crea/actualiza la Lambda cometranqui-scraper y su schedule diario en EventBridge Scheduler.
 #
 # La Lambda va FUERA de la VPC: necesita salir a internet para scrapear y dentro de la VPC eso exigiría un
-# NAT Gateway (~USD 32/mes). Por eso el broker expone 9092 a internet, protegido con SASL/SCRAM.
+# NAT Gateway (~USD 32/mes). Publica en SQS con el rol LabRole: no hay puertos expuestos ni contraseñas.
 #
 # Uso: bash infra/deploy-lambda.sh [--sin-compilar] [--invocar]
 source "$(dirname "$0")/comun.sh"
@@ -16,16 +16,12 @@ if [[ " $* " != *" --sin-compilar "* ]]; then
   (cd "$SCRAPER_DIR" && mvn_build -q -B package)
 fi
 
-KAFKA_BOOTSTRAP="$(aws ssm get-parameter --name /cometranqui/kafka/bootstrap --query Parameter.Value --output text)"
 ENV_JSON="$(mktemp)"
 umask 077
 cat > "$ENV_JSON" <<EOF
 {"Variables":{
-  "KAFKA_BOOTSTRAP":"$KAFKA_BOOTSTRAP",
-  "KAFKA_TOPIC":"$(catalogo_topic ofertas-scrapeadas)",
-  "KAFKA_TOPIC_LOCALES":"$(catalogo_topic locales-scrapeados)",
-  "KAFKA_USER":"$KAFKA_USER",
-  "KAFKA_PASS":"$(param /cometranqui/kafka/pass)",
+  "SQS_OFERTAS":"$(catalogo_cola ofertas)",
+  "SQS_LOCALES":"$(catalogo_cola locales)",
   "FUENTES_ACTIVAS":"TODAS",
   "LOCALES_ACTIVOS":"OSM",
   "SCRAPER_MAX_PAGINAS":"3",
@@ -49,7 +45,7 @@ else
     --zip-file "fileb://$(ruta_cli "$JAR")" \
     --memory-size 1024 --timeout 300 \
     --environment "file://$(ruta_cli "$ENV_JSON")" \
-    --description "Scraper Come Tranqui: ofertas y locales -> Kafka" \
+    --description "Scraper Come Tranqui: ofertas y locales -> SQS" \
     --tags Proyecto=cometranqui >/dev/null
 fi
 rm -f "$ENV_JSON"

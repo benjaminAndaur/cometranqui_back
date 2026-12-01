@@ -6,8 +6,8 @@ import java.util.EnumSet;
 import java.util.Set;
 
 /**
- * Mensaje publicado en el topic {@code ofertas.scrapeadas} (contrato JSON compartido con el consumer
- * {@code cl.duoc.cometranqui.ofertas.kafka.OfertaMensaje} del backend).
+ * Mensaje publicado en la cola {@code ct-ofertas-ingesta} (contrato JSON compartido con el consumidor
+ * {@code cl.duoc.cometranqui.eventos.OfertaMensaje} del backend).
  *
  * @param supermercado código de la tienda (JUMBO, SANTA_ISABEL, DAORO...). También es la key del mensaje.
  * @param supermercadoNombre nombre para mostrar en la web ("Santa Isabel", "Da'Oro")

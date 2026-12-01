@@ -1,82 +1,27 @@
 package cl.duoc.cometranqui.mensajeria.config;
 
-import java.time.Duration;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.validation.annotation.Validated;
-
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
-import jakarta.validation.constraints.NotNull;
 
 /**
- * Bloque {@code app.mensajeria} de application.yml: catálogo de destinos (canales) y rutas (quién consume qué).
- * La coherencia entre ambos (cada ruta apunta a un destino existente) la verifica {@link CatalogoMensajeria}.
+ * Catálogo de colas SQS ({@code app.mensajeria} en application.yml). Cada cola de trabajo tiene su DLQ con el mismo
+ * nombre y el sufijo {@code -dlq}; la política de redrive (maxReceiveCount) la crea {@code infra/01-mensajeria-aws.sh}.
+ *
+ * @param consumidoresActivos false en pruebas o cuando no hay credenciales AWS
+ * @param maxRecepciones      intentos antes de que SQS mueva el mensaje a la DLQ (debe coincidir con el redrive)
  */
-@Validated
-@ConfigurationProperties(prefix = "app.mensajeria")
-public record MensajeriaProperties(
-        @NotEmpty Map<String, @Valid Destino> destinos,
-        @NotEmpty Map<String, @Valid Ruta> rutas,
-        @NotNull @Valid Reintentos reintentos) {
+@ConfigurationProperties("app.mensajeria")
+public record MensajeriaProperties(boolean consumidoresActivos, int maxRecepciones, Map<String, Cola> colas) {
 
-    public enum Limpieza { DELETE, COMPACT }
-
-    /**
-     * Un destino es un topic fijo ({@code topic}) o una familia de topics con un prefijo común ({@code prefijo}),
-     * cuyos miembros se crean desde la administración.
-     */
-    public record Destino(
-            String topic,
-            String prefijo,
-            @Min(1) Integer particiones,
-            Duration retencion,
-            Limpieza limpieza,
-            Map<String, String> config,
-            List<String> iniciales,
-            String descripcion) {
-
-        /** Miembros de una familia que se crean al arrancar (los demás se crean desde la administración). */
-        public List<String> inicialesOVacia() {
-            return iniciales == null ? List.of() : iniciales;
-        }
-
-        public int particionesOPorDefecto() {
-            return particiones == null ? 1 : particiones;
-        }
-
-        public Limpieza limpiezaOPorDefecto() {
-            return limpieza == null ? Limpieza.DELETE : limpieza;
-        }
-
-        public Map<String, String> configOVacia() {
-            return config == null ? Map.of() : config;
-        }
-
-        public boolean esFamilia() {
-            return prefijo != null && !prefijo.isBlank();
-        }
+    public record Cola(String nombre, String descripcion) {
     }
 
-    public record Ruta(
-            @NotBlank String origen,
-            @NotBlank String grupo,
-            @Min(1) Integer concurrencia,
-            String descripcion) {
-
-        public int concurrenciaOPorDefecto() {
-            return concurrencia == null ? 1 : concurrencia;
+    public MensajeriaProperties {
+        colas = colas == null ? Map.of() : new LinkedHashMap<>(colas);
+        if (maxRecepciones < 1) {
+            maxRecepciones = 3;
         }
-    }
-
-    public record Reintentos(
-            @Min(0) int intentos,
-            @NotNull Duration backoffInicial,
-            @DecimalMin("1.0") double multiplicador) {
     }
 }

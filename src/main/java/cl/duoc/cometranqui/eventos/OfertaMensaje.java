@@ -18,9 +18,9 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 /**
- * Mensaje del topic {@code ofertas.scrapeadas}. Contrato JSON compartido con
+ * Mensaje de la cola {@code ct-ofertas-ingesta}. Contrato JSON compartido con
  * {@code scraper-lambda/.../modelo/OfertaDTO}. Un código de restricción desconocido hace fallar la
- * deserialización y el mensaje termina en {@code ofertas.dlt}.
+ * deserialización y el mensaje termina en la DLQ.
  */
 public record OfertaMensaje(
         @NotBlank @Size(max = 40) String supermercado,

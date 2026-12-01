@@ -23,27 +23,6 @@ spring:
   flyway:
     enabled: true
 
-  # Conexión al broker (cómo conectarse). QUÉ canales y rutas existen está en app.mensajeria, más abajo.
-  kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
-    properties:
-      # Local y EC2 usan SASL_PLAINTEXT + SCRAM-SHA-512. Para Testcontainers se sobrescribe a PLAINTEXT.
-      security.protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
-      sasl.mechanism: SCRAM-SHA-512
-      sasl.jaas.config: org.apache.kafka.common.security.scram.ScramLoginModule required username="${KAFKA_USER:}" password="${KAFKA_PASS:}";
-    consumer:
-      auto-offset-reset: earliest
-      enable-auto-commit: false
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
-      properties:
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
-        spring.json.use.type.headers: false
-    producer:
-      acks: all
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
-    listener:
-      ack-mode: manual_immediate
   jackson:
     serialization:
       # Duraciones del catálogo como texto ISO-8601 (PT168H) en vez de segundos
@@ -57,81 +36,47 @@ app:
     cognito-client-id: ${COGNITO_CLIENT_ID}
     allowed-origin: ${FRONTEND_ORIGIN:http://localhost:3000}
 
+  aws:
+    # Credenciales: cadena por defecto del SDK (LabRole en EC2, AWS_PROFILE en el PC). Nunca en el repositorio.
+    region: ${AWS_REGION:us-east-1}
+
   # ═══════════════════════════════════════════════════════════════════════════════════════════════════
-  #  CATÁLOGO DE MENSAJERÍA: única fuente de verdad de canales (destinos) y rutas (quién consume qué).
-  #  - Los topics se crean al arrancar a partir de "destinos" (mensajeria/config/TopicsConfig).
-  #  - Los consumidores leen topic, grupo y concurrencia desde "rutas" (SpEL @catalogo en cada @KafkaListener).
-  #  - El productor externo (Lambda) recibe los nombres desde aquí vía infra/deploy-lambda.sh.
-  #  - Al arrancar se valida que cada ruta apunte a un destino existente (MensajeriaProperties).
-  #  Cambiar un nombre, la retención o las particiones se hace SOLO en este bloque.
+  #  MENSAJERÍA (SQS): trabajo discreto que se procesa una vez, con reintentos y DLQ nativa.
+  #  Cada cola tiene su DLQ "<nombre>-dlq" con redrive maxReceiveCount = max-recepciones
+  #  (las crea infra/01-mensajeria-aws.sh). Cambiar un nombre se hace SOLO aquí y en ese script.
   # ═══════════════════════════════════════════════════════════════════════════════════════════════════
   mensajeria:
-    destinos:
-      ofertas-scrapeadas:
-        topic: ofertas.scrapeadas
-        particiones: 3
-        retencion: 7d
-        descripcion: Ofertas publicadas por el scraper (key = tienda, orden por tienda)
-      locales-scrapeados:
-        topic: locales.scrapeados
-        particiones: 3
-        limpieza: compact
-        config:
-          "[segment.ms]": "3600000"
-          "[min.cleanable.dirty.ratio]": "0.1"
-        descripcion: Estado de cada local (key = id del local; compactado, guarda el último)
-      alertas-precio:
-        topic: ofertas.alertas
-        particiones: 1
-        retencion: 3d
-        descripcion: Bajas de precio detectadas al guardar una oferta; entrada del enrutador
-      notificaciones:
-        prefijo: notificaciones.
-        particiones: 1
-        retencion: 7d
-        iniciales: [notificaciones.sin-gluten, notificaciones.sin-lactosa, notificaciones.aplv, notificaciones.vegano]
-        descripcion: Familia de destinos por restricción; las reglas de distribución eligen a cuál va cada alerta
-      fallidos:
-        topic: ofertas.dlt
-        particiones: 1
-        retencion: 14d
-        descripcion: Dead Letter Topic de todos los consumidores, con headers de diagnóstico
-    rutas:
-      persistir-ofertas:
-        origen: ofertas-scrapeadas
-        grupo: cometranqui-api-ofertas
-        concurrencia: 3
-        descripcion: Valida y guarda ofertas (UPSERT); puede generar alertas de precio
-      persistir-locales:
-        origen: locales-scrapeados
-        grupo: cometranqui-api-locales
-        concurrencia: 3
-        descripcion: Actualiza locales y sus niveles por restricción
-      enrutar-alertas:
-        origen: alertas-precio
-        grupo: cometranqui-enrutador
-        concurrencia: 1
-        descripcion: Aplica las reglas de distribución y reenvía a los destinos de notificaciones
-      notificar-usuarios:
-        origen: notificaciones
-        grupo: cometranqui-notificaciones
-        concurrencia: 1
-        descripcion: Crea notificaciones para los usuarios suscritos a la restricción
-      registrar-fallidos:
-        origen: fallidos
-        grupo: cometranqui-fallidos
-        concurrencia: 1
-        descripcion: Registra los mensajes fallidos y su diagnóstico para revisión y reproceso
-    reintentos:
-      intentos: 3
-      backoff-inicial: 1s
-      multiplicador: 2.0
+    consumidores-activos: ${MENSAJERIA_CONSUMIDORES:true}
+    max-recepciones: 3
+    colas:
+      ofertas:
+        nombre: ${SQS_OFERTAS:ct-ofertas-ingesta}
+        descripcion: Ofertas que publica la Lambda del scraper; se guardan con UPSERT y pueden generar alertas
+      locales:
+        nombre: ${SQS_LOCALES:ct-locales-ingesta}
+        descripcion: Locales de OpenStreetMap que publica la Lambda; UPSERT por id (queda el último estado)
+      alertas:
+        nombre: ${SQS_ALERTAS:ct-alertas}
+        descripcion: Bajas de precio; el enrutador aplica las reglas y notifica a los usuarios suscritos
+      alertas-admin:
+        nombre: ${SQS_ALERTAS_ADMIN:ct-alertas-admin}
+        descripcion: Avisos para el administrador detectados sobre el stream (picos, DLQ, bajas destacadas)
+
+  # ═══════════════════════════════════════════════════════════════════════════════════════════════════
+  #  STREAMING (Kinesis Data Streams): actividad del sitio en volumen alto, ordenada por usuario y
+  #  releíble. La leen el dashboard (este backend) y Firehose (archivo en S3).
+  # ═══════════════════════════════════════════════════════════════════════════════════════════════════
+  streaming:
+    stream: ${KINESIS_STREAM:ct-actividad}
+    publicar: ${STREAMING_PUBLICAR:true}
+    consumir: ${STREAMING_CONSUMIR:true}
+    umbral-pico-por-minuto: ${UMBRAL_PICO:300}
+    retencion-dias: 7
 
   ofertas:
-    # Porcentaje de baja de precio que dispara un mensaje en ofertas.alertas
+    # Porcentaje de baja de precio que dispara un mensaje en la cola de alertas
     umbral-alerta-pct: 20
     # Ofertas no vistas por el scraper en este plazo dejan de mostrarse
     max-antiguedad-horas: 48
   scraper:
     lambda-name: ${SCRAPER_LAMBDA_NAME:cometranqui-scraper}
-    region: ${AWS_REGION:us-east-1}

@@ -1,42 +1,48 @@
 package cl.duoc.cometranqui.mensajeria.consumidores;
 
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.support.Acknowledgment;
+import java.util.Map;
+
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import cl.duoc.cometranqui.eventos.EventoSistema;
 import cl.duoc.cometranqui.eventos.OfertaMensaje;
+import cl.duoc.cometranqui.mensajeria.config.CatalogoMensajeria;
+import cl.duoc.cometranqui.mensajeria.sqs.MetricasConsumo;
+import cl.duoc.cometranqui.mensajeria.sqs.PollerSqs;
 import cl.duoc.cometranqui.ofertas.OfertaService;
+import software.amazon.awssdk.services.sqs.SqsClient;
 
 /**
- * Ruta {@code persistir-ofertas}: se activa con cada oferta que publica el scraper.
- * Solo valida y delega en {@link OfertaService}; confirma el offset recién después de guardar (at-least-once).
+ * Cola {@code ct-ofertas-ingesta}: cada oferta que publica la Lambda del scraper. Valida, guarda (UPSERT idempotente)
+ * y avisa al streaming. Tres hilos: el scraper envía miles de ofertas de una vez y no importa el orden entre ellas.
  */
 @Component
-class ConsumidorOfertas {
-
-    private static final Logger log = LoggerFactory.getLogger(ConsumidorOfertas.class);
+class ConsumidorOfertas extends PollerSqs {
 
     private final OfertaService service;
     private final ValidadorMensajes validador;
+    private final ObjectMapper mapper;
+    private final ApplicationEventPublisher eventos;
 
-    ConsumidorOfertas(OfertaService service, ValidadorMensajes validador) {
+    ConsumidorOfertas(OfertaService service, ValidadorMensajes validador, ObjectMapper mapper, SqsClient sqs,
+                      CatalogoMensajeria catalogo, MetricasConsumo metricas, ApplicationEventPublisher eventos) {
+        super(CatalogoMensajeria.OFERTAS, 3, sqs, catalogo, metricas, eventos);
         this.service = service;
         this.validador = validador;
+        this.mapper = mapper;
+        this.eventos = eventos;
     }
 
-    @KafkaListener(id = "persistir-ofertas", idIsGroup = false,
-            topics = "#{@catalogo.topicDeRuta('persistir-ofertas')}",
-            groupId = "#{@catalogo.grupo('persistir-ofertas')}",
-            concurrency = "#{@catalogo.concurrencia('persistir-ofertas')}",
-            properties = "spring.json.value.default.type=cl.duoc.cometranqui.eventos.OfertaMensaje")
-    void onOferta(ConsumerRecord<String, OfertaMensaje> registro, Acknowledgment ack) {
-        OfertaMensaje mensaje = validador.validar(registro.value());
-        service.procesar(mensaje);
-        ack.acknowledge();
-        log.debug("Oferta {}/{} procesada (partición {}, offset {})",
-                mensaje.supermercado(), mensaje.sku(), registro.partition(), registro.offset());
+    @Override
+    protected void procesar(String cuerpo) throws Exception {
+        OfertaMensaje m = validador.validar(mapper.readValue(cuerpo, OfertaMensaje.class));
+        service.procesar(m);
+        eventos.publishEvent(EventoSistema.de("OFERTA_INGERIDA", Map.of(
+                "supermercado", m.supermercado(),
+                "descuento", m.descuentoCalculado(),
+                "restricciones", m.restricciones().stream().map(Enum::name).sorted().toList())));
     }
 }

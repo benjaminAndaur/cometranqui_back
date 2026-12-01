@@ -4,8 +4,8 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * Mensaje del topic {@code locales.scrapeados} (topic compactado: key = {@link #id()}, se conserva el último
- * estado de cada local). Contrato compartido con {@code cl.duoc.cometranqui.locales.kafka.LocalMensaje}.
+ * Mensaje de la cola {@code ct-locales-ingesta} (el backend hace UPSERT por {@link #id()} y conserva el último
+ * estado de cada local). Contrato compartido con {@code cl.duoc.cometranqui.eventos.LocalMensaje}.
  *
  * @param id identificador estable, ej. "osm-node-123456"
  * @param niveles nivel de seguridad por restricción, con la escala de la web:

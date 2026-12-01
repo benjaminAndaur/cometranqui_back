@@ -19,7 +19,7 @@ import cl.duoc.cometranqui.eventos.OfertaMensaje;
 import cl.duoc.cometranqui.eventos.PublicadorEventos;
 
 /**
- * Lógica de negocio de ofertas. No conoce Kafka: recibe mensajes ya validados desde la capa de mensajería y
+ * Lógica de negocio de ofertas. No conoce la mensajería: recibe mensajes ya validados desde la capa de mensajería y
  * emite eventos a través de {@link PublicadorEventos}.
  */
 @Service
@@ -47,8 +47,8 @@ public class OfertaService {
 
     /**
      * Guarda la oferta (UPSERT) y, si el precio de oferta bajó al menos el umbral respecto del registro anterior,
-     * publica una {@link AlertaPrecio}. No hay carreras entre hilos: la key del mensaje es el supermercado, así
-     * que un mismo producto siempre llega por la misma partición y la procesa un solo hilo.
+     * publica una {@link AlertaPrecio}. El UPSERT es idempotente y el eventoId de la alerta es estable, así
+     * que si dos hilos procesan el mismo producto o SQS lo reentrega, no se duplican notificaciones.
      */
     public void procesar(OfertaMensaje m) {
         Optional<AlertaPrecio> alerta = tx.execute(estado -> {

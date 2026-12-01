@@ -34,6 +34,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/public/**", "/error").permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        // v2 (user2) y v3 (admin): funciones que dependen del scraper.
+                        .requestMatchers("/api/user/notificaciones/**", "/api/user/suscripciones/**")
+                        .hasAnyRole("USER2", "ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> jwt
                         .decoder(jwtDecoder)

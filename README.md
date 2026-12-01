@@ -3,148 +3,150 @@
 Backend de **Come Tranqui** (DSY1107 — Desarrollo Cloud Native I, Duoc UC): ofertas de productos aptos y locales
 seguros para personas con celiaquía, APLV, intolerancia a la lactosa o dieta vegana.
 
-| Evaluación | Qué agrega |
-|---|---|
-| EP1 | API Spring Boot como OAuth2 Resource Server (JWT de Cognito con login de Google) detrás de API Gateway |
-| EP2 | Scraper en AWS Lambda (Java) → Apache Kafka → consumidores → PostgreSQL (RDS) |
-| EP3 | Catálogo centralizado de mensajería, reglas de distribución, notificaciones, registro de fallidos y **administración** |
+| Etapa | Qué agrega | Versión visible (grupo Cognito) |
+|---|---|---|
+| EP1 | API Spring Boot como OAuth2 Resource Server (JWT de Cognito con login de Google) detrás de API Gateway | **v1** — sin grupo / `user1` |
+| EP2-EP3 | Scraper en AWS Lambda → mensajería → PostgreSQL (RDS); reglas de distribución y notificaciones | **v2** — `user2` |
+| Final | Mensajería 100 % administrada: **SQS** (colas + DLQ) y **Kinesis Data Streams** (+ Firehose → S3); dashboard en tiempo real y panel de ingeniería | **v3** — `admin` |
 
-Frontend: [ComeTranqui-Frontend](https://github.com/michmelo/ComeTranqui-Frontend) — en producción en
-https://cometranqui.vercel.app. Guion de la demo EP3: [`docs/DEMO-EP3.md`](docs/DEMO-EP3.md).
+Frontend: [ComeTranqui-Frontend](https://github.com/michmelo/ComeTranqui-Frontend), en producción en
+https://cometranqui.vercel.app. Guion de la defensa: [`docs/DEMO-EFT.md`](docs/DEMO-EFT.md). Flujo por rol y capturas: [`docs/INFORME-FLUJO-Y-DEFENSA.md`](docs/INFORME-FLUJO-Y-DEFENSA.md). Por qué se reemplazó
+Kafka: [`docs/DECISION-SQS-KINESIS.md`](docs/DECISION-SQS-KINESIS.md). La versión con Kafka queda en el tag `v2-kafka`.
 
 ## Arquitectura
 
 ```
- EventBridge (06:00) ─► Lambda cometranqui-scraper (Java 17) ── SASL/SCRAM ──► Apache Kafka (EC2, KRaft)
-                                                                               │
-   ofertas.scrapeadas ─► [persistir-ofertas] ─► OfertaService ─► RDS PostgreSQL │
-   locales.scrapeados ─► [persistir-locales] ─► LocalService  ─► RDS            │
-   ofertas.alertas    ─► [enrutar-alertas]   ─► reglas ─► notificaciones.<restricción>
-   notificaciones.*   ─► [notificar-usuarios] ─► NotificacionService ─► RDS
-   ofertas.dlt        ─► [registrar-fallidos] ─► mensaje_fallido ─► revisión / reproceso
+ EventBridge (06:00) ─► Lambda cometranqui-scraper ─SendMessageBatch─► SQS ct-ofertas-ingesta ─┐ (DLQ ct-ofertas-ingesta-dlq)
+                                                   └───────────────► SQS ct-locales-ingesta ─┤ (DLQ ct-locales-ingesta-dlq)
+                                                                                            ▼
+                                            ConsumidorOfertas / ConsumidorLocales ─► RDS PostgreSQL (UPSERT)
+                                                    │ baja de precio ≥ 20 %
+                                                    ▼
+                                    SQS ct-alertas ─► EnrutadorAlertas (reglas) ─► notificaciones de usuarios
 
- Navegador ─► Vercel / EC2 (Next.js) ─► API Gateway (JWT) ─► Spring Boot (EC2) ─► RDS / Kafka AdminClient
+ Navegador (page views, búsquedas, clics) ─┐
+ Backend (ingesta, alertas, DLQ, scraper) ─┴─PutRecords─► Kinesis ct-actividad (2 shards, clave = usuario)
+                                                              ├─► Firehose ct-actividad-s3 ─► S3 actividad/ (histórico)
+                                                              └─► ConsumidorKinesis (por shard, checkpoint en RDS)
+                                                                     ├─► metrica_minuto / actividad_evento ─► /api/admin/dashboard
+                                                                     └─► anomalías ─► SQS ct-alertas-admin ─► alerta_admin
+
+ Navegador ─► Vercel / EC2 (Next.js) ─► API Gateway (JWT) ─► Spring Boot (EC2, LabInstanceProfile) ─► RDS / SQS / Kinesis
 ```
 
-## Mensajería
+**Regla de diseño:** SQS para *trabajo discreto* que se procesa una vez (con reintentos y DLQ nativa); Kinesis para
+el *flujo masivo* de actividad, ordenado por usuario, releíble y con varios lectores (dashboard + Firehose).
 
-### Catálogo centralizado (`app.mensajeria` en `application.yml`)
+## Mensajería SQS (`mensajeria/`)
 
-Única fuente de verdad de **destinos** (topics) y **rutas** (qué consumer group atiende cada destino):
+- **Catálogo** (`app.mensajeria` en `application.yml`): única fuente de verdad de los nombres de cola. Cada cola
+  tiene su DLQ `<nombre>-dlq` con redrive `maxReceiveCount = 3`.
+- **Consumidores** (`mensajeria/sqs/PollerSqs`): N hilos con long polling de 20 s. Estrategia proporcional a la falla:
 
-- `TopicsConfig` crea los topics al arrancar; los `@KafkaListener` toman topic, grupo y concurrencia del catálogo
-  por SpEL (`#{@catalogo.topicDeRuta('persistir-ofertas')}`); la Lambda recibe los nombres desde
-  `infra/deploy-lambda.sh`.
-- `CatalogoMensajeria` valida al arrancar que cada ruta apunte a un destino existente.
+  | Resultado | Qué pasa |
+  |---|---|
+  | Éxito | `DeleteMessage` (at-least-once; los servicios son idempotentes) |
+  | Falla **definitiva** (JSON inválido, Bean Validation, integridad) | Se envía de inmediato a la DLQ con el motivo como atributo y se borra |
+  | Falla **transitoria** (base o AWS caídos) | No se borra; visibilidad con backoff 2ⁿ s; al 3.er intento SQS la mueve sola a la DLQ |
 
-| Destino | Topic | Particiones | Política | Uso |
-|---|---|---|---|---|
-| `ofertas-scrapeadas` | `ofertas.scrapeadas` | 3 | 7 días | Ofertas del scraper (key = tienda) |
-| `locales-scrapeados` | `locales.scrapeados` | 3 | compactado | Último estado de cada local |
-| `alertas-precio` | `ofertas.alertas` | 1 | 3 días | Bajas de precio ≥ 20 % |
-| `notificaciones` | `notificaciones.*` (familia) | 1 | 7 días | Un destino por restricción; se crean más desde la administración |
-| `fallidos` | `ofertas.dlt` | 1 | 14 días | Dead Letter Topic con diagnóstico |
+- **Publicación**: el dominio emite por el puerto `eventos/PublicadorEventos`; `SqsPublicadorEventos` lo implementa.
+- **Métricas** (`MetricasConsumo`): procesados, reintentos, enviados a DLQ y latencia en cola (equivalente al lag).
 
-### Consumidores (`mensajeria/consumidores`)
+## Streaming Kinesis (`streaming/`)
 
-| Consumidor | Grupo | Se activa cuando | Hace |
-|---|---|---|---|
-| `ConsumidorOfertas` | `cometranqui-api-ofertas` | Cada oferta del scraper | Valida y guarda (UPSERT); detecta bajas de precio |
-| `ConsumidorLocales` | `cometranqui-api-locales` | Cada local del scraper | Actualiza locales y niveles |
-| `EnrutadorAlertas` | `cometranqui-enrutador` | Una baja de precio | Aplica las reglas de distribución y reenvía |
-| `ConsumidorNotificaciones` | `cometranqui-notificaciones` | Una regla enruta una alerta | Notifica a los suscritos (idempotente) |
-| `ConsumidorFallidos` | `cometranqui-fallidos` | Un mensaje falla definitivamente | Registra el mensaje y su diagnóstico |
-
-### Reglas de distribución
-
-Tabla `regla_distribucion`: si una alerta cumple **todas** las condiciones presentes (restricción, descuento mínimo,
-tienda) se reenvía a `topic_destino`. Hay 4 reglas iniciales (una por restricción) y se administran desde `/admin`.
-
-### Confirmación, reintentos y errores (`mensajeria/config/ErroresConfig`)
-
-| Escenario | Comportamiento |
+| Pieza | Qué hace |
 |---|---|
-| Éxito | Commit manual del offset **después** de persistir (at-least-once) |
-| Duplicado | UPSERT / claves únicas: mismo resultado |
-| Error recuperable | 3 reintentos con backoff exponencial (1 s, 2 s, 4 s) |
-| Reintentos agotados / error definitivo | `ofertas.dlt` con headers `kafka_dlt-*` → `ConsumidorFallidos` → tabla `mensaje_fallido` |
-| Reproceso | Desde `/admin`: republica en el topic de origen con la misma clave |
+| `EventoActividad` | Contrato del evento: `eventoId` (dedupe), `tipo`, `usuario`, `sesion`, `version`, `restriccion`, `comuna`, `datos`, `ocurridoEn` |
+| `ActividadPublisher` | Buffer en memoria → `PutRecords` cada 1 s en lotes de ≤ 500; reencola lo rechazado (throttling) |
+| `ActividadController` | `POST /api/public/actividad`: lotes del navegador (≤ 50 eventos, tipos permitidos, JWT opcional) |
+| `ConsumidorKinesis` | `GetRecords` por shard cada 1 s, checkpoint en `kinesis_checkpoint`, registra `millisBehindLatest` |
+| `AgregadorMetricas` | Inserta idempotente en `actividad_evento` y suma en `metrica_minuto` |
+| `DetectorAnomalias` | Pico de tráfico, mensaje en DLQ, baja destacada, scraper manual → `ct-alertas-admin` |
+| `DashboardController` | `/api/admin/dashboard/{resumen,serie,feed,alertas,salud}` y `POST /simular?n=` (carga sintética) |
 
-### Separación de capas
+## Panel de ingeniería (`/api/admin/mensajeria`, rol ADMIN)
 
-```
-ofertas/, locales/, notificaciones/   dominio (sin Kafka)
-eventos/                              contratos de mensajes y puerto PublicadorEventos
-mensajeria/config|publicacion|consumidores|enrutamiento|fallidos|admin   infraestructura de mensajería
-```
-
-`OfertaService` publica con `PublicadorEventos` y se prueba sin Kafka (`OfertaServiceTest`).
-
-## Administración (`/api/admin/mensajeria`, rol ADMIN)
-
-`AdministracionMensajeriaService` es el único componente que usa Kafka `AdminClient`. Errores en formato Problem
-Details (RFC 9457) con `errores[{campo, mensaje}]`.
-
-| Método y ruta | Descripción |
+| Recurso | Endpoints |
 |---|---|
-| `GET /catalogo` | Configuración vigente |
-| `GET/POST /destinos` · `PATCH/DELETE /destinos/{nombre}` | Topics: listar, crear, modificar retención/particiones, eliminar |
-| `GET/POST /reglas` · `PUT/DELETE /reglas/{id}` · `PATCH /reglas/{id}/estado` | Reglas de distribución |
-| `GET /grupos` | Consumer groups con lag por partición |
-| `GET /fallidos` · `POST /fallidos/{id}/reprocesar` · `DELETE /fallidos/{id}` | Mensajes fallidos |
-| `POST /pruebas` · `GET /pruebas/{eventoId}` | Mensaje de prueba y su recorrido |
+| Colas | `GET/POST /colas`, `PATCH/DELETE /colas/{nombre}`, `POST /colas/{nombre}/purgar`, `POST /colas/{nombre}/mensajes` |
+| DLQ | `GET /colas/{dlq}/mensajes`, `POST /colas/{dlq}/mensajes/{id}/reprocesar`, `DELETE /colas/{dlq}/mensajes/{id}`, `POST /colas/{dlq}/redrive` |
+| Streams | `GET/POST /streams`, `PATCH /streams/{nombre}` (shards, retención), `DELETE /streams/{nombre}` |
+| Reglas | `GET/POST /reglas`, `PUT/DELETE /reglas/{id}`, `PATCH /reglas/{id}/estado` |
+| Pruebas | `POST /pruebas`, `GET /pruebas/{eventoId}?reglas=` |
 
-Validaciones: nombre (`^[a-z0-9]+(\.[a-z0-9]+(-[a-z0-9]+)*)+$`, ≤ 100), prefijo de una familia del catálogo,
-particiones 1–6 (solo aumentar), retención 1–720 h, limpieza `delete|compact`, duplicados (409), protegidos (409),
-destinos en uso por reglas (409); reglas con al menos una condición, origen atendido por el enrutador, destino existente.
+Los recursos del catálogo están protegidos contra eliminación. Errores en Problem Details (RFC 9457).
 
 ## Otros endpoints
 
 | Método | Ruta | Acceso |
 |---|---|---|
 | GET | `/api/public/health`, `/api/public/ofertas`, `/api/public/ofertas/supermercados`, `/api/public/locales` | Público |
-| GET | `/api/me`, `/api/user/locales` | JWT |
-| GET/PUT | `/api/user/suscripciones` · GET `/api/user/notificaciones` · POST `/api/user/notificaciones/{id}/leida` | JWT |
-| POST | `/api/admin/scraper/run` | JWT + ADMIN |
+| POST | `/api/public/actividad` | Público (JWT opcional) |
+| GET | `/api/me` (incluye `version`), `/api/user/locales` | JWT |
+| GET/PUT | `/api/user/suscripciones` · GET `/api/user/notificaciones` · POST `/api/user/notificaciones/{id}/leida` | JWT + `user2` o `admin` |
+| POST | `/api/admin/scraper/run` · `/api/admin/**` | JWT + `admin` |
 
 ## Seguridad
 
 - JWT de Cognito validado dos veces: autorizador JWT de API Gateway y `SecurityConfig` (issuer, firma, `token_use`,
-  `client_id`). Grupos de Cognito → roles (`CognitoJwtAuthenticationConverter`): el grupo `admin` da `ROLE_ADMIN`.
-- Kafka con SASL/SCRAM-SHA-512; claves en SSM Parameter Store, nunca en el repositorio.
+  `client_id`). Grupos de Cognito → roles (`CognitoJwtAuthenticationConverter`); `VersionApp` calcula la versión.
+- SQS, Kinesis, Firehose y Lambda con IAM (`LabRole` / `LabInstanceProfile`): sin puertos expuestos ni contraseñas
+  propias. La clave de la base vive en SSM Parameter Store.
 
 ## Ejecutar en local
 
 ```bash
-cp .env.example .env                 # completar COGNITO_*
-docker compose up -d                 # Postgres :5432, Kafka :9092 (SCRAM), Kafka UI :8081
-mvn spring-boot:run                  # crea tablas (Flyway) y topics (catálogo)
-
-cd scraper-lambda && mvn package
-FUENTES_ACTIVAS=MOCK KAFKA_USER=cometranqui KAFKA_PASS=cometranqui-local java -jar target/cometranqui-scraper-1.0.0.jar
+cp .env.example .env                 # completar COGNITO_*; AWS_PROFILE con credenciales del Learner Lab
+docker compose up -d                 # Postgres :5432
+bash infra/01-mensajeria-aws.sh      # colas, stream y Firehose (una vez)
+mvn spring-boot:run                  # Flyway crea las tablas
+# Sin AWS: MENSAJERIA_CONSUMIDORES=false STREAMING_PUBLICAR=false STREAMING_CONSUMIR=false mvn spring-boot:run
 ```
 
 ## Pruebas
 
 ```bash
-mvn -B test                          # 29 tests (Testcontainers: Kafka + PostgreSQL reales)
-cd scraper-lambda && mvn -B test     # 23 tests del scraper (parsers sobre HTML/JSON reales)
+mvn -B test                          # usar JDK 17 o 21 (Mockito aún no soporta JDK 24)
+cd scraper-lambda && mvn -B test
 ```
 
 ## Despliegue en AWS (Learner Lab, us-east-1)
 
+Todo se crea con el AWS CLI y es idempotente: sirve igual en una cuenta nueva (por ejemplo, cuando se agota el
+presupuesto de un laboratorio). Los IDs que genera cada cuenta (Cognito, API Gateway, IP elásticas) se guardan en SSM
+(`/cometranqui/*`) y los demás scripts los leen: no hay IDs escritos a mano.
+
 ```bash
-bash infra/levantar.sh               # al iniciar el laboratorio: enciende todo, autoriza la IP, corre el scraper
-bash infra/03-deploy-backend.sh      # backend en EC2
-bash infra/deploy-lambda.sh          # Lambda + schedule diario
-bash infra/apagar.sh                 # al terminar: detiene la RDS
+# 1. Credenciales del laboratorio: Learner Lab → AWS Details → AWS CLI → pegar en ~/.aws/credentials (caducan en ~4 h)
+bash infra/00-base.sh --con-frontend   # llave SSH, grupos de seguridad, EC2 backend y frontend con IP elástica
+bash infra/02-rds.sh                   # PostgreSQL 16 (5-10 min)
+bash infra/04-cognito.sh               # user pool, dominio, cliente, grupos admin/user1/user2 (+ Google si hay credenciales)
+bash infra/05-apigateway.sh            # API Gateway: autorizador JWT, rutas y preflight de CORS
+bash infra/01-mensajeria-aws.sh        # SQS + DLQ, Kinesis ct-actividad, S3 y Firehose
+bash infra/03-deploy-backend.sh        # compila y despliega el backend (Flyway crea las tablas)
+bash infra/deploy-lambda.sh            # Lambda del scraper + horario diario (06:00 Santiago)
+bash infra/06-frontend.sh              # .env.local, EC2 del frontend y Vercel (producción)
+bash infra/verificar.sh                # 36 comprobaciones de punta a punta (roles, CORS, SQS, Kinesis, DLQ, Firehose)
 ```
 
-Desde cero: `01-kafka-ec2.sh` (broker), `02-rds.sh` (base de datos), luego los anteriores. La Lambda corre fuera de la
-VPC (necesita internet para scrapear; evitar un NAT Gateway), por eso el puerto 9092 es público y protegido con SCRAM.
+Día a día: `bash infra/levantar.sh` al iniciar el laboratorio (enciende todo y ejecuta el scraper) y
+`bash infra/apagar.sh [--streaming]` al terminar (detiene la RDS; `--streaming` borra el stream y Firehose, que cobran por
+hora). Las EC2 conservan su IP elástica y los servicios arrancan solos al encenderlas.
+
+### Google como proveedor de identidad
+Cognito necesita un ID de cliente OAuth de Google (no se puede crear con el AWS CLI):
+1. Google Cloud → APIs y servicios → Credenciales → ID de cliente OAuth (aplicación web).
+2. En «URI de redireccionamiento autorizados» agregar `https://<dominio de Cognito>/oauth2/idpresponse`
+   (`04-cognito.sh` imprime la URL exacta).
+3. Guardar `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET` en `~/.cometranqui-google.env` (fuera del repositorio) y volver a
+   ejecutar `bash infra/04-cognito.sh`.
+
+### Asignar versiones a las cuentas
+`bash infra/asignar-grupo.sh correo@gmail.com user2` (la persona debe haber iniciado sesión una vez y luego cerrar sesión
+y volver a entrar). `--listar` muestra usuarios y grupos.
 
 ## Variables de entorno
 
-Ver [`.env.example`](.env.example): `COGNITO_ISSUER_URI`, `COGNITO_CLIENT_ID`, `FRONTEND_ORIGIN` (uno o varios
-separados por coma), `DB_URL`, `DB_USER`, `DB_PASS`, `KAFKA_BOOTSTRAP`, `KAFKA_USER`, `KAFKA_PASS`,
-`SCRAPER_LAMBDA_NAME`, `AWS_REGION`.
+Ver [`.env.example`](.env.example): `COGNITO_ISSUER_URI`, `COGNITO_CLIENT_ID`, `FRONTEND_ORIGIN`, `DB_URL`, `DB_USER`,
+`DB_PASS`, `AWS_REGION`, `AWS_PROFILE` (solo local), `SQS_*`, `KINESIS_STREAM`, `MENSAJERIA_CONSUMIDORES`,
+`STREAMING_PUBLICAR`, `STREAMING_CONSUMIR`, `UMBRAL_PICO`, `SCRAPER_LAMBDA_NAME`.

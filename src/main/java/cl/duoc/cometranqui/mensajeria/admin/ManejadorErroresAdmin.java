@@ -12,14 +12,16 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.ErrorCampo;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.RecursoEnConflicto;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.RecursoNoEncontrado;
+import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.ServicioAwsNoDisponible;
 import cl.duoc.cometranqui.mensajeria.admin.ErroresAdmin.SolicitudInvalida;
+import cl.duoc.cometranqui.streaming.DashboardController;
 
 /**
  * Respuestas de error de la API de administración en formato Problem Details (RFC 9457):
  * {@code {"title", "status", "detail", "errores": [{"campo", "mensaje"}]}}. La interfaz muestra {@code detail} y marca
  * cada campo de {@code errores} en el formulario.
  */
-@RestControllerAdvice(assignableTypes = MensajeriaAdminController.class)
+@RestControllerAdvice(assignableTypes = {MensajeriaAdminController.class, DashboardController.class})
 class ManejadorErroresAdmin {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -52,9 +54,9 @@ class ManejadorErroresAdmin {
         return problema(HttpStatus.CONFLICT, "Conflicto", e.getMessage(), List.of());
     }
 
-    @ExceptionHandler(BrokerNoDisponible.class)
-    ProblemDetail broker(BrokerNoDisponible e) {
-        return problema(HttpStatus.SERVICE_UNAVAILABLE, "Broker no disponible", e.getMessage(), List.of());
+    @ExceptionHandler(ServicioAwsNoDisponible.class)
+    ProblemDetail aws(ServicioAwsNoDisponible e) {
+        return problema(HttpStatus.BAD_GATEWAY, "AWS no disponible", e.getMessage(), List.of());
     }
 
     private static ProblemDetail problema(HttpStatus status, String titulo, String detalle, List<ErrorCampo> errores) {

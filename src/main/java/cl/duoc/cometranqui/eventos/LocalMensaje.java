@@ -14,7 +14,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 /**
- * Mensaje del topic compactado {@code locales.scrapeados}. Contrato compartido con
+ * Mensaje de la cola {@code ct-locales-ingesta}. Contrato compartido con
  * {@code scraper-lambda/.../modelo/LocalDTO}.
  */
 public record LocalMensaje(

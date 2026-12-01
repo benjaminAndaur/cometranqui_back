@@ -1,143 +1,103 @@
 package cl.duoc.cometranqui.mensajeria.config;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Component;
 
-import cl.duoc.cometranqui.mensajeria.config.MensajeriaProperties.Destino;
-import cl.duoc.cometranqui.mensajeria.config.MensajeriaProperties.Ruta;
+import software.amazon.awssdk.services.sqs.SqsClient;
 
 /**
- * Acceso único al catálogo de mensajería. Los listeners lo usan por SpEL ({@code #{@catalogo.topic('...')}}), de modo
- * que ningún nombre de topic ni de grupo queda escrito a mano en el código.
- *
- * <p>Al construirse valida la coherencia del catálogo: si una ruta apunta a un destino que no existe, o un destino
- * no declara ni {@code topic} ni {@code prefijo}, la aplicación no arranca. Así una inconsistencia se detecta al
- * desplegar y no en producción.
+ * Acceso único a los nombres y URLs de las colas: ningún nombre de cola queda escrito a mano en el código.
+ * Las URLs se resuelven una vez con {@code GetQueueUrl} y quedan en memoria.
  */
 @Component("catalogo")
 @EnableConfigurationProperties(MensajeriaProperties.class)
 public class CatalogoMensajeria {
 
+    public static final String SUFIJO_DLQ = "-dlq";
+
+    public static final String OFERTAS = "ofertas";
+    public static final String LOCALES = "locales";
+    public static final String ALERTAS = "alertas";
+    public static final String ALERTAS_ADMIN = "alertas-admin";
+
     private final MensajeriaProperties propiedades;
+    private final SqsClient sqs;
+    private final Map<String, String> urls = new ConcurrentHashMap<>();
 
-    public CatalogoMensajeria(MensajeriaProperties propiedades) {
+    public CatalogoMensajeria(MensajeriaProperties propiedades, SqsClient sqs) {
         this.propiedades = propiedades;
-        validar();
-    }
-
-    private void validar() {
-        List<String> errores = new ArrayList<>();
-        propiedades.destinos().forEach((clave, d) -> {
-            boolean tieneTopic = d.topic() != null && !d.topic().isBlank();
-            if (tieneTopic == d.esFamilia()) {
-                errores.add("El destino '" + clave + "' debe declarar 'topic' o 'prefijo' (solo uno)");
+        this.sqs = sqs;
+        for (String clave : List.of(OFERTAS, LOCALES, ALERTAS, ALERTAS_ADMIN)) {
+            if (!propiedades.colas().containsKey(clave)) {
+                throw new IllegalStateException("Falta la cola '" + clave + "' en app.mensajeria.colas");
             }
-            d.inicialesOVacia().stream()
-                    .filter(t -> !d.esFamilia() || !t.startsWith(d.prefijo()))
-                    .forEach(t -> errores.add("El topic inicial '" + t + "' no pertenece a la familia '" + clave + "'"));
-        });
-        propiedades.rutas().forEach((clave, r) -> {
-            if (!propiedades.destinos().containsKey(r.origen())) {
-                errores.add("La ruta '" + clave + "' apunta al destino inexistente '" + r.origen() + "'");
-            }
-        });
-        if (!errores.isEmpty()) {
-            throw new IllegalStateException("Catálogo de mensajería inválido: " + String.join("; ", errores));
         }
     }
 
-    // ── Consultas usadas por los @KafkaListener (SpEL) ────────────────────────
+    public boolean consumidoresActivos() {
+        return propiedades.consumidoresActivos();
+    }
 
-    /** Nombre del topic de un destino fijo. */
-    public String topic(String destino) {
-        Destino d = destino(destino);
-        if (d.esFamilia()) {
-            throw new IllegalArgumentException("El destino '" + destino + "' es una familia de topics; usa patron()");
+    public int maxRecepciones() {
+        return propiedades.maxRecepciones();
+    }
+
+    public Map<String, MensajeriaProperties.Cola> colas() {
+        return propiedades.colas();
+    }
+
+    public String nombre(String clave) {
+        MensajeriaProperties.Cola c = propiedades.colas().get(clave);
+        if (c == null) {
+            throw new IllegalArgumentException("Cola no declarada en el catálogo: " + clave);
         }
-        return d.topic();
+        return c.nombre();
     }
 
-    /** Expresión regular que abarca todos los topics de una familia (ej. {@code notificaciones\..*}). */
-    public String patron(String destino) {
-        Destino d = destino(destino);
-        if (!d.esFamilia()) {
-            return Pattern.quote(d.topic());
-        }
-        return Pattern.quote(d.prefijo()) + ".+";
+    public String nombreDlq(String clave) {
+        return nombre(clave) + SUFIJO_DLQ;
     }
 
-    public String grupo(String ruta) {
-        return ruta(ruta).grupo();
+    public String url(String clave) {
+        return urlDeNombre(nombre(clave));
     }
 
-    public String concurrencia(String ruta) {
-        return String.valueOf(ruta(ruta).concurrenciaOPorDefecto());
+    public String urlDlq(String clave) {
+        return urlDeNombre(nombreDlq(clave));
     }
 
-    public String topicDeRuta(String ruta) {
-        return topic(ruta(ruta).origen());
+    public String urlDeNombre(String nombreCola) {
+        return urls.computeIfAbsent(nombreCola, n -> sqs.getQueueUrl(b -> b.queueName(n)).queueUrl());
     }
 
-    // ── Consultas para administración y configuración ────────────────────────
-
-    public Map<String, Destino> destinos() {
-        return new LinkedHashMap<>(propiedades.destinos());
+    public void olvidarUrl(String nombreCola) {
+        urls.remove(nombreCola);
     }
 
-    public Map<String, Ruta> rutas() {
-        return new LinkedHashMap<>(propiedades.rutas());
-    }
-
-    public MensajeriaProperties.Reintentos reintentos() {
-        return propiedades.reintentos();
-    }
-
-    /** Topics fijos del catálogo: la aplicación depende de ellos, por eso no se pueden eliminar desde la administración. */
-    public Set<String> topicsProtegidos() {
-        return propiedades.destinos().values().stream()
-                .filter(d -> !d.esFamilia())
-                .map(Destino::topic)
+    /** Colas de las que depende la aplicación (y sus DLQ): no se pueden eliminar desde la administración. */
+    public Set<String> colasProtegidas() {
+        return propiedades.colas().values().stream()
+                .flatMap(c -> Stream.of(c.nombre(), c.nombre() + SUFIJO_DLQ))
                 .collect(Collectors.toSet());
     }
 
-    /** Prefijos de familias (ej. {@code notificaciones.}) bajo los que se pueden crear destinos nuevos. */
-    public List<String> prefijosDeFamilias() {
-        return propiedades.destinos().values().stream()
-                .filter(Destino::esFamilia)
-                .map(Destino::prefijo)
-                .toList();
-    }
-
-    /** Clave del catálogo a la que pertenece un topic (destino fijo o familia), si alguna. */
-    public String destinoDeTopic(String topic) {
-        return propiedades.destinos().entrySet().stream()
-                .filter(e -> e.getValue().esFamilia() ? topic.startsWith(e.getValue().prefijo()) : topic.equals(e.getValue().topic()))
-                .map(Map.Entry::getKey)
-                .findFirst()
-                .orElse(null);
-    }
-
-    public Destino destino(String clave) {
-        Destino d = propiedades.destinos().get(clave);
-        if (d == null) {
-            throw new IllegalArgumentException("Destino no declarado en el catálogo: " + clave);
+    /** Descripción de una cola del catálogo (o de su DLQ), si la tiene. */
+    public String descripcionDe(String nombreCola) {
+        for (MensajeriaProperties.Cola c : propiedades.colas().values()) {
+            if (c.nombre().equals(nombreCola)) {
+                return c.descripcion();
+            }
+            if ((c.nombre() + SUFIJO_DLQ).equals(nombreCola)) {
+                return "DLQ de " + c.nombre() + ": mensajes inválidos o que fallaron " + maxRecepciones() + " veces";
+            }
         }
-        return d;
-    }
-
-    public Ruta ruta(String clave) {
-        Ruta r = propiedades.rutas().get(clave);
-        if (r == null) {
-            throw new IllegalArgumentException("Ruta no declarada en el catálogo: " + clave);
-        }
-        return r;
+        return null;
     }
 }

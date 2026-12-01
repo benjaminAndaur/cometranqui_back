@@ -21,8 +21,8 @@ public class MotorReglas {
 
     public static final String ORIGEN_ALERTAS = "alertas-precio";
 
-    /** Resultado de evaluar una regla: si coincidió, a qué topic enruta y por qué. */
-    public record Evaluacion(String regla, String topicDestino, String restriccion, boolean coincide, String motivo) {
+    /** Resultado de evaluar una regla: si coincidió, a qué canal enruta y por qué. */
+    public record Evaluacion(String regla, String canalDestino, String restriccion, boolean coincide, String motivo) {
     }
 
     private final ReglaDistribucionRepository repository;
@@ -56,6 +56,6 @@ public class MotorReglas {
         }
         boolean coincide = fallos.isEmpty();
         String motivo = coincide ? "cumple todas las condiciones" : String.join("; ", fallos);
-        return new Evaluacion(r.getNombre(), r.getTopicDestino(), r.getRestriccion(), coincide, motivo);
+        return new Evaluacion(r.getNombre(), r.getCanalDestino(), r.getRestriccion(), coincide, motivo);
     }
 }

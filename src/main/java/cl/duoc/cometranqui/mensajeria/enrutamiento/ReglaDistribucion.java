@@ -12,7 +12,7 @@ import jakarta.persistence.Table;
 
 /**
  * Regla de distribución por contenido: si un evento del destino {@code destinoOrigen} cumple todas las condiciones
- * presentes (restricción, descuento mínimo, tienda), se reenvía a {@code topicDestino}. Las condiciones nulas no filtran.
+ * presentes (restricción, descuento mínimo, tienda), se reenvía a {@code canalDestino} (canal de notificaciones). Las condiciones nulas no filtran.
  */
 @Entity
 @Table(name = "regla_distribucion")
@@ -26,7 +26,7 @@ public class ReglaDistribucion {
     private String restriccion;
     private Integer descuentoMinimo;
     private String tienda;
-    private String topicDestino;
+    private String canalDestino;
     private boolean activa = true;
     private int prioridad = 100;
     private Instant creadaEn;
@@ -51,12 +51,12 @@ public class ReglaDistribucion {
     }
 
     public void configurar(String destinoOrigen, String restriccion, Integer descuentoMinimo, String tienda,
-                           String topicDestino, boolean activa, int prioridad) {
+                           String canalDestino, boolean activa, int prioridad) {
         this.destinoOrigen = destinoOrigen;
         this.restriccion = restriccion;
         this.descuentoMinimo = descuentoMinimo;
         this.tienda = tienda;
-        this.topicDestino = topicDestino;
+        this.canalDestino = canalDestino;
         this.activa = activa;
         this.prioridad = prioridad;
     }
@@ -93,8 +93,8 @@ public class ReglaDistribucion {
         return tienda;
     }
 
-    public String getTopicDestino() {
-        return topicDestino;
+    public String getCanalDestino() {
+        return canalDestino;
     }
 
     public boolean isActiva() {

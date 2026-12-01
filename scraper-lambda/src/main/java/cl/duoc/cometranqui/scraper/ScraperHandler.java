@@ -15,8 +15,8 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 import cl.duoc.cometranqui.scraper.fuentes.FuenteOfertas;
 import cl.duoc.cometranqui.scraper.fuentes.Fuentes;
-import cl.duoc.cometranqui.scraper.kafka.KafkaPublicador;
-import cl.duoc.cometranqui.scraper.kafka.Publicador;
+import cl.duoc.cometranqui.scraper.publicacion.SqsPublicador;
+import cl.duoc.cometranqui.scraper.publicacion.Publicador;
 import cl.duoc.cometranqui.scraper.locales.FuenteLocales;
 import cl.duoc.cometranqui.scraper.modelo.LocalDTO;
 import cl.duoc.cometranqui.scraper.modelo.OfertaDTO;
@@ -26,7 +26,7 @@ import cl.duoc.cometranqui.scraper.modelo.OfertaDTO;
  * o el backend con {@code POST /api/admin/scraper/run}.
  *
  * <p>Ejecución local: {@code java -jar target/cometranqui-scraper-1.0.0.jar [--dry-run]}. Con {@code --dry-run}
- * imprime las ofertas en JSON sin conectarse a Kafka.
+ * imprime las ofertas en JSON sin conectarse a SQS.
  */
 public class ScraperHandler implements RequestHandler<ScheduledEvent, String> {
 
@@ -46,7 +46,7 @@ public class ScraperHandler implements RequestHandler<ScheduledEvent, String> {
         log.info("Configuración: {}", config);
         List<FuenteOfertas> fuentes = Fuentes.activas(config);
         List<FuenteLocales> locales = Fuentes.localesActivos(config);
-        try (Publicador publicador = dryRun ? new PublicadorConsola() : new KafkaPublicador(config)) {
+        try (Publicador publicador = dryRun ? new PublicadorConsola() : new SqsPublicador(config)) {
             ScraperService.Resumen resumen = new ScraperService(fuentes, locales, publicador).ejecutar();
             return JSON.writeValueAsString(resumen);
         } catch (Exception e) {

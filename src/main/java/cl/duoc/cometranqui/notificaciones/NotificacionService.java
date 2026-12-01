@@ -17,7 +17,7 @@ import cl.duoc.cometranqui.eventos.NotificacionEvento;
 import cl.duoc.cometranqui.ofertas.Restriccion;
 
 /**
- * Lógica de notificaciones: a quién avisar de una alerta enrutada y qué decirle. No conoce Kafka.
+ * Lógica de notificaciones: a quién avisar de una alerta enrutada y qué decirle. No conoce la mensajería.
  * Idempotente: procesar el mismo evento dos veces no duplica notificaciones (clave única usuario + evento).
  */
 @Service
@@ -45,7 +45,7 @@ public class NotificacionService {
      * restricción, a cualquiera de las restricciones del producto). Devuelve cuántos usuarios fueron notificados.
      */
     @Transactional
-    public int registrar(NotificacionEvento evento, String topic) {
+    public int registrar(NotificacionEvento evento, String canal) {
         AlertaPrecio a = evento.alerta();
         Set<String> restricciones = evento.restriccion() != null
                 ? Set.of(evento.restriccion())
@@ -59,9 +59,9 @@ public class NotificacionService {
             nuevas += notificaciones.insertarSiNoExiste(usuario, evento.eventoId(), evento.regla(), recortar(titulo, 300),
                     recortar(detalle, 500), a.urlProducto());
         }
-        entregas.registrar(evento.eventoId(), topic, evento.regla(), usuarios.size(), evento.prueba());
+        entregas.registrar(evento.eventoId(), canal, evento.regla(), usuarios.size(), evento.prueba());
         log.info("Evento {} de {} (regla {}): {} usuarios suscritos, {} notificaciones nuevas",
-                evento.eventoId(), topic, evento.regla(), usuarios.size(), nuevas);
+                evento.eventoId(), canal, evento.regla(), usuarios.size(), nuevas);
         return usuarios.size();
     }
 
