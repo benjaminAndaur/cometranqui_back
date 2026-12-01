@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import cl.duoc.cometranqui.scraper.fuentes.FuenteMock;
 import cl.duoc.cometranqui.scraper.fuentes.FuenteOfertas;
-import cl.duoc.cometranqui.scraper.kafka.Publicador;
+import cl.duoc.cometranqui.scraper.publicacion.Publicador;
 import cl.duoc.cometranqui.scraper.modelo.LocalDTO;
 import cl.duoc.cometranqui.scraper.modelo.OfertaDTO;
 import cl.duoc.cometranqui.scraper.modelo.Restriccion;

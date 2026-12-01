@@ -1,4 +1,4 @@
-package cl.duoc.cometranqui.scraper.kafka;
+package cl.duoc.cometranqui.scraper.publicacion;
 
 import cl.duoc.cometranqui.scraper.modelo.LocalDTO;
 import cl.duoc.cometranqui.scraper.modelo.OfertaDTO;

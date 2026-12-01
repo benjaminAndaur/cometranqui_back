@@ -95,8 +95,8 @@ public class OsmFuente implements FuenteLocales {
                 log.warn("Overpass {} no respondió: {}", servidor, e.getMessage());
             }
         }
-        // Las instancias públicas de Overpass se saturan seguido. Los locales cambian poco y el topic es
-        // compactado, así que publicar el último snapshot conocido es preferible a no publicar nada.
+        // Las instancias públicas de Overpass se saturan seguido. Los locales cambian poco y el backend
+        // hace UPSERT por id, así que publicar el último snapshot conocido es preferible a no publicar nada.
         log.warn("Ningún servidor Overpass respondió; se usa el snapshot {}", SNAPSHOT);
         try (InputStream in = OsmFuente.class.getResourceAsStream("/" + SNAPSHOT)) {
             if (in == null) {

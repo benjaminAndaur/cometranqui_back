@@ -6,7 +6,7 @@
   <artifactId>cometranqui-scraper</artifactId>
   <version>1.0.0</version>
   <name>cometranqui-scraper</name>
-  <description>AWS Lambda (Java 17) que scrapea ofertas aptas para restricciones alimentarias y las publica en Kafka</description>
+  <description>AWS Lambda (Java 17) que scrapea ofertas aptas para restricciones alimentarias y las publica en colas SQS</description>
 
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
@@ -40,12 +40,28 @@
       <artifactId>jackson-datatype-jsr310</artifactId>
       <version>${jackson.version}</version>
     </dependency>
+    <!-- Cliente SQS con el cliente HTTP liviano de la JDK (arranque más rápido en Lambda que Apache/Netty) -->
     <dependency>
-      <groupId>org.apache.kafka</groupId>
-      <artifactId>kafka-clients</artifactId>
-      <version>3.8.0</version>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>sqs</artifactId>
+      <version>2.28.16</version>
+      <exclusions>
+        <exclusion>
+          <groupId>software.amazon.awssdk</groupId>
+          <artifactId>apache-client</artifactId>
+        </exclusion>
+        <exclusion>
+          <groupId>software.amazon.awssdk</groupId>
+          <artifactId>netty-nio-client</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
-    <!-- slf4j-api explícito: kafka-clients trae la 1.7.x, que no detecta slf4j-simple 2.x -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>url-connection-client</artifactId>
+      <version>2.28.16</version>
+    </dependency>
+    <!-- slf4j-api explícito para que slf4j-simple 2.x se detecte -->
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
