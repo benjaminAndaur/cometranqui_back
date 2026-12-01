@@ -10,7 +10,7 @@ seguros para personas con celiaquía, APLV, intolerancia a la lactosa o dieta ve
 | Final | Mensajería 100 % administrada: **SQS** (colas + DLQ) y **Kinesis Data Streams** (+ Firehose → S3); dashboard en tiempo real y panel de ingeniería | **v3** — `admin` |
 
 Frontend: [ComeTranqui-Frontend](https://github.com/michmelo/ComeTranqui-Frontend), en producción en
-https://cometranqui.vercel.app. Guion de la defensa: [`docs/DEMO-EFT.md`](docs/DEMO-EFT.md). Por qué se reemplazó
+https://cometranqui.vercel.app. Guion de la defensa: [`docs/DEMO-EFT.md`](docs/DEMO-EFT.md). Flujo por rol y capturas: [`docs/INFORME-FLUJO-Y-DEFENSA.md`](docs/INFORME-FLUJO-Y-DEFENSA.md). Por qué se reemplazó
 Kafka: [`docs/DECISION-SQS-KINESIS.md`](docs/DECISION-SQS-KINESIS.md). La versión con Kafka queda en el tag `v2-kafka`.
 
 ## Arquitectura
