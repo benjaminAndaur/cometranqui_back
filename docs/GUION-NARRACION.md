@@ -8,9 +8,9 @@ Parte 1 = **Evaluación 3 (streaming masivo)**. Parte 2 = **Examen EFT (los 3 us
 ## Cuentas que aparecen
 | Versión | Cuenta | Grupo Cognito | Qué puede hacer |
 |---|---|---|---|
-| v1 | beandaur@cuotify.net | `user1` | Login con Google y ver locales protegidos |
-| v2 | benjaminmarciel00@gmail.com | `user2` | Todo lo de v1 + ofertas del scraper, filtros, mapa, notificaciones |
-| v3 | cometranqui@gmail.com | `admin` | Todo + dashboard en tiempo real y panel de ingeniería |
+| v1 | cuenta de prueba 1 (usuario v1) | `user1` | Login con Google y ver locales protegidos |
+| v2 | cuenta de prueba 2 (usuario v2) | `user2` | Todo lo de v1 + ofertas del scraper, filtros, mapa, notificaciones |
+| v3 | cuenta de prueba 3 (administrador v3) | `admin` | Todo + dashboard en tiempo real y panel de ingeniería |
 
 ---
 
